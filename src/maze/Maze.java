@@ -1,6 +1,6 @@
 package maze;
 
-import java.util.List;
+import java.util.*;
 
 public final class Maze {
     private final List<String> rows;
@@ -45,10 +45,31 @@ public final class Maze {
         return p.row() >= 0 && p.row() < height() && p.col() >= 0 && p.col() < width()
                 && rows.get(p.row()).charAt(p.col()) != '#';
     }
-
-    /** Legal destinations one move from an open cell. */
+    
+    /** Legal destinations one move from an open cell.
+     * Urutan pemeriksaan arah adalah atas, bawah, kiri, kanan.
+     */
     public List<Cell> neighbours(Cell p) {
-        // TODO A: choose a fixed direction order, filter via open(), and document it.
-        return List.of();
+        List<Cell> result = new ArrayList<>();
+
+        if (!open(p)) {
+            return List.of();
+        }
+
+        int[][] directions = {
+            {-1, 0}, // atas
+            {1, 0},  // bawah
+            {0, -1}, // kiri
+            {0, 1}   // kanan
+        };
+
+        for (int[] direction : directions) {
+            Cell next = p.offset(direction[0], direction[1]);
+
+            if (open(next)) {
+                result.add(next);
+            }
+        }
+        return result;
     }
 }
