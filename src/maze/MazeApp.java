@@ -3,9 +3,14 @@ package maze;
 import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.geom.Ellipse2D;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.LineBorder;
@@ -14,7 +19,6 @@ public final class MazeApp extends JPanel {
     static final Maze DEMO = new Maze("S..#...", ".#.#.#.", "...#.#.", ".#...#E", ".......");
 
     // ---- Minecraft-style look ----
-    private static final int T = 48;
     private static final Color CREAM = new Color(252, 246, 228);
     private static final Color WOOD_LIGHT = new Color(240, 222, 170);
     private static final Color WOOD_DARK = new Color(122, 84, 40);
@@ -56,6 +60,41 @@ public final class MazeApp extends JPanel {
         'R', new Color(130, 80, 40), 'W', new Color(165, 125, 70), 'L', new Color(150, 200, 230),
         'D', new Color(85, 55, 30), 'S', new Color(125, 125, 125));
 
+    private static final String[] FIRE = {
+        "....R...",
+        "...RO..R",
+        "..ROO.RO",
+        ".RROORRO",
+        ".ROYYOOR",
+        "RROYYYOR",
+        "ROOYYYOR",
+        ".ROOOOR."
+    };
+    private static final String[] FIRE_FLIP = flip(FIRE);
+    private static final Map<Character, Color> FIRE_PAL = Map.of(
+        'R', new Color(210, 50, 20), 'O', new Color(255, 140, 20), 'Y', new Color(255, 225, 70));
+    // Steve after touching fire: charred black.
+    private static final Map<Character, Color> BURNT_PAL = Map.of(
+        'H', new Color(15, 15, 15), 'S', new Color(55, 42, 36), 'W', new Color(200, 200, 200),
+        'B', new Color(25, 25, 25), 'M', new Color(25, 18, 15), 'C', new Color(38, 38, 38),
+        'P', new Color(28, 26, 34), 'G', new Color(18, 18, 18));
+
+    private static final String[] FLOWER = {
+        ".PPP.",
+        "PPYPP",
+        ".PPP.",
+        "..G..",
+        ".GG..",
+        "..G.."
+    };
+    private static final Color STEM = new Color(46, 120, 30);
+    @SuppressWarnings("unchecked")
+    private static final Map<Character, Color>[] FLOWER_PALS = new Map[] {
+        Map.of('P', new Color(220, 40, 40), 'Y', new Color(255, 220, 60), 'G', STEM),      // red poppy
+        Map.of('P', new Color(255, 215, 40), 'Y', new Color(230, 130, 20), 'G', STEM),     // dandelion
+        Map.of('P', new Color(70, 110, 230), 'Y', new Color(255, 255, 255), 'G', STEM)     // blue orchid
+    };
+
     private GameState game;
     private final Board board = new Board();
     private final JLabel message = new JLabel(" ", SwingConstants.CENTER);
@@ -65,6 +104,11 @@ public final class MazeApp extends JPanel {
     private int level = 0;
     private boolean pulse;
     private Timer nextMaze;
+    private Timer burnTimer;
+    private boolean burning;
+    private int burns;
+    private Set<Cell> hazards = new HashSet<>();
+    private final Set<Cell> tntCells = new HashSet<>();
 
     public MazeApp(GameState game) {
         super(new BorderLayout(8, 8));
@@ -88,6 +132,7 @@ public final class MazeApp extends JPanel {
         JButton reset = button("Restart");
         reset.addActionListener(e -> {
             cancelNext();
+            cancelBurn();
             game().reset();
             hint = null;
             sound.play("click");
@@ -114,8 +159,8 @@ public final class MazeApp extends JPanel {
         add(board, BorderLayout.CENTER);
         add(south, BorderLayout.SOUTH);
 
-        new Timer(450, e -> { pulse = !pulse; if (hint != null) board.repaint(); }).start();
-        draw("Guide Steve to his house. Use arrow keys / WASD or the buttons.");
+        new Timer(450, e -> { pulse = !pulse; if (hint != null || burning || !hazards.isEmpty()) board.repaint(); }).start();
+        draw("Guide Steve home. Arrows / WASD / buttons.");
     }
 
     private GameState game() { return game; }
@@ -136,9 +181,11 @@ public final class MazeApp extends JPanel {
     private void direction(JPanel bar, String label, String key, String altKey, int dr, int dc) {
         Action action = new AbstractAction(label) {
             public void actionPerformed(ActionEvent event) {
-                if (game.won()) { draw("Steve is home! Next maze is coming..."); return; }
+                if (burning) return;
+                if (game.won()) { draw("Steve is home! Next maze coming..."); return; }
                 boolean moved = game.move(dr, dc);
                 if (moved) hint = null;
+                if (moved && hazards.contains(game.player())) { burn(); return; }
                 if (game.won()) {
                     sound.play("win");
                     draw("Home sweet home!");
@@ -162,6 +209,7 @@ public final class MazeApp extends JPanel {
     }
 
     private void showHint() {
+        if (burning) return;
         if (game.won()) { draw("Already at the house."); return; }
         try {
             List<Cell> route = game.route();
@@ -196,9 +244,12 @@ public final class MazeApp extends JPanel {
         } while (java.util.Arrays.equals(rows, previous));
         game = new GameState(new Maze(rows), new BfsFinder());
         hint = null;
+        cancelBurn();
+        burns = 0;
+        hazards = placeHazards(game.maze(), Math.min(2 + level, 8));
         sound.play("level");
         board.revalidate();
-        draw("New maze! The walls changed.");
+        draw("New maze! Beware of fire and TNT.");
         Window window = SwingUtilities.getWindowAncestor(this);
         if (window != null) window.pack();
     }
@@ -214,8 +265,75 @@ public final class MazeApp extends JPanel {
     }
 
     private void draw(String feedback) {
-        message.setText("Maze " + (level + 1) + "   |   Moves " + game.moves() + "   |   " + feedback);
+        message.setText("Maze " + (level + 1) + "   |   Moves " + game.moves()
+                + (hazards.isEmpty() ? "" : "   |   Burns " + burns) + "   |   " + feedback);
         board.repaint();
+    }
+
+    // ---- hazards: fire and TNT ----
+    private boolean isTnt(Cell c) { return tntCells.contains(c); }
+
+    private void burn() {
+        burning = true;
+        burns++;
+        hint = null;
+        boolean tnt = isTnt(game.player());
+        sound.play(tnt ? "explosion" : "burn");
+        draw(tnt ? "BOOM! Steve got blasted!" : "Ouch! Steve is toast!");
+        burnTimer = new Timer(1500, e -> {
+            burning = false;
+            game.reset();
+            hint = null;
+            sound.play("click");
+            draw("Back to start. Avoid fire and TNT!");
+        });
+        burnTimer.setRepeats(false);
+        burnTimer.start();
+    }
+
+    private void cancelBurn() {
+        if (burnTimer != null) { burnTimer.stop(); burnTimer = null; }
+        burning = false;
+    }
+
+    /**
+     * Hazards go only on dead-end cells of the "distance to exit" map: cells with no neighbour
+     * farther from the exit. A shortest route never passes through such a cell, so plain BFS and
+     * the Hint stay correct without knowing about hazards, and the exit is always reachable.
+     */
+    private Set<Cell> placeHazards(Maze m, int want) {
+        Map<Cell, Integer> dist = new java.util.HashMap<>();
+        ArrayDeque<Cell> queue = new ArrayDeque<>();
+        dist.put(m.exit(), 0);
+        queue.add(m.exit());
+        while (!queue.isEmpty()) {
+            Cell cur = queue.poll();
+            for (Cell n : m.neighbours(cur)) {
+                if (!dist.containsKey(n)) { dist.put(n, dist.get(cur) + 1); queue.add(n); }
+            }
+        }
+        List<Cell> candidates = new ArrayList<>();
+        for (Cell p : dist.keySet()) {
+            if (p.equals(m.start()) || p.equals(m.exit())) continue;
+            boolean onSomeRoute = false;
+            for (Cell n : m.neighbours(p)) {
+                if (dist.get(n) > dist.get(p)) { onSomeRoute = true; break; }
+            }
+            if (!onSomeRoute) candidates.add(p);
+        }
+        Collections.shuffle(candidates, random);
+        List<Cell> chosen = candidates.subList(0, Math.min(want, candidates.size()));
+        tntCells.clear();
+        for (int i = 0; i < chosen.size(); i++) {
+            if (i % 2 == 1) tntCells.add(chosen.get(i));   // alternate fire / TNT
+        }
+        return new HashSet<>(chosen);
+    }
+
+    private static String[] flip(String[] rows) {
+        String[] out = new String[rows.length];
+        for (int i = 0; i < rows.length; i++) out[i] = new StringBuilder(rows[i]).reverse().toString();
+        return out;
     }
 
     // ---- painting helpers ----
@@ -233,33 +351,55 @@ public final class MazeApp extends JPanel {
                 Math.max(0, Math.min(255, base.getBlue() + d)));
     }
 
-    private static void sprite(Graphics2D g, String[] rows, Map<Character, Color> pal, int x, int y, int u) {
+    /** Draws a pixel-art sprite; unit may be fractional so it scales with the tile size. */
+    private static void sprite(Graphics2D g, String[] rows, Map<Character, Color> pal,
+                               double x, double y, double unit) {
         for (int j = 0; j < rows.length; j++) {
             for (int i = 0; i < rows[j].length(); i++) {
                 Color col = pal.get(rows[j].charAt(i));
                 if (col == null) continue;
+                int x0 = (int) Math.round(x + i * unit), x1 = (int) Math.round(x + (i + 1) * unit);
+                int y0 = (int) Math.round(y + j * unit), y1 = (int) Math.round(y + (j + 1) * unit);
                 g.setColor(col);
-                g.fillRect(x + i * u, y + j * u, u, u);
+                g.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
             }
         }
     }
 
     private final class Board extends JComponent {
+        private int T = 48;   // current tile size in pixels, recomputed on every paint
+
         Board() { setOpaque(false); }
+
+        /** Largest tile (16..64 px) that lets the whole maze fit into w x h. */
+        private int fit(int w, int h, Maze m) {
+            return Math.max(16, Math.min(64, Math.min((w - 24) / m.width(), (h - 24) / m.height())));
+        }
 
         @Override public Dimension getPreferredSize() {
             Maze m = game.maze();
-            return new Dimension(m.width() * T + 24, m.height() * T + 24);
+            Rectangle screen;
+            try {
+                screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+            } catch (HeadlessException e) {
+                screen = new Rectangle(0, 0, 1280, 800);
+            }
+            // Leave room for the title bar, banner, buttons and the message line.
+            int t = Math.min(48, fit(screen.width - 60, screen.height - 270, m));
+            return new Dimension(m.width() * t + 24, m.height() * t + 24);
         }
 
         @Override protected void paintComponent(Graphics g0) {
             Graphics2D g = (Graphics2D) g0.create();
             Maze m = game.maze();
+            T = fit(getWidth(), getHeight(), m);
+            double k = T / 48.0;
             int w = m.width() * T, h = m.height() * T;
             int ox = (getWidth() - w) / 2, oy = (getHeight() - h) / 2;
 
+            int b = Math.max(3, T / 8);
             g.setColor(WOOD_DARK);
-            g.fillRect(ox - 6, oy - 6, w + 12, h + 12);
+            g.fillRect(ox - b, oy - b, w + 2 * b, h + 2 * b);
 
             for (int r = 0; r < m.height(); r++) {
                 for (int c = 0; c < m.width(); c++) {
@@ -269,44 +409,73 @@ public final class MazeApp extends JPanel {
                 }
             }
 
+            // Hazards: fire and TNT.
+            for (Cell hz : hazards) {
+                int x = ox + hz.col() * T, y = oy + hz.row() * T;
+                if (isTnt(hz)) {
+                    if (!(burning && hz.equals(game.player()))) tnt(g, x, y);
+                } else {
+                    sprite(g, pulse ? FIRE_FLIP : FIRE, FIRE_PAL, x, y, T / 8.0);
+                }
+            }
+
             // Steve's house at the exit.
             Cell ex = m.exit();
-            int u = T / 10;
-            sprite(g, HOUSE, HOUSE_PAL, ox + ex.col() * T + (T - 10 * u) / 2,
-                    oy + ex.row() * T + (T - 8 * u) / 2, u);
+            double hu = T * 0.8 / 10;
+            sprite(g, HOUSE, HOUSE_PAL, ox + ex.col() * T + (T - 10 * hu) / 2,
+                    oy + ex.row() * T + (T - 8 * hu) / 2, hu);
 
             // Red arrow on the entrance while Steve is elsewhere.
             Cell st = m.start();
             if (!st.equals(game.player())) {
                 int x = ox + st.col() * T, y = oy + st.row() * T;
                 g.setColor(new Color(210, 50, 40));
-                g.fillPolygon(new int[]{x + 12, x + 12, x + 36}, new int[]{y + 12, y + 36, y + 24}, 3);
+                g.fillPolygon(new int[]{x + (int) (12 * k), x + (int) (12 * k), x + (int) (36 * k)},
+                        new int[]{y + (int) (12 * k), y + (int) (36 * k), y + (int) (24 * k)}, 3);
             }
 
             // Hint: glowing XP orb.
             if (hint != null) {
                 int cx = ox + hint.col() * T + T / 2, cy = oy + hint.row() * T + T / 2;
-                int d = pulse ? 20 : 16;
+                double d = (pulse ? 20 : 16) * k;
                 g.setColor(new Color(190, 255, 60, 90));
                 g.fill(new Ellipse2D.Double(cx - d, cy - d, 2 * d, 2 * d));
                 g.setColor(new Color(150, 220, 30));
-                g.fill(new Ellipse2D.Double(cx - 9, cy - 9, 18, 18));
+                g.fill(new Ellipse2D.Double(cx - 9 * k, cy - 9 * k, 18 * k, 18 * k));
                 g.setColor(new Color(235, 255, 140));
-                g.fill(new Ellipse2D.Double(cx - 5, cy - 6, 7, 7));
+                g.fill(new Ellipse2D.Double(cx - 5 * k, cy - 6 * k, 7 * k, 7 * k));
             }
 
             // Steve.
             Cell pl = game.player();
             int px = ox + pl.col() * T, py = oy + pl.row() * T;
             g.setColor(new Color(0, 0, 0, 55));
-            g.fill(new Ellipse2D.Double(px + 8, py + T - 9, T - 16, 7));
-            int su = 4;
-            sprite(g, STEVE, STEVE_PAL, px + (T - 8 * su) / 2, py + T - 12 * su - 1, su);
+            g.fill(new Ellipse2D.Double(px + 8 * k, py + T - 9 * k, T - 16 * k, 7 * k));
+            if (burning && isTnt(pl)) {
+                g.setColor(new Color(255, 150, 30, 170));
+                g.fillOval(px - (int) (14 * k), py - (int) (14 * k), T + (int) (28 * k), T + (int) (28 * k));
+                g.setColor(new Color(255, 230, 90, 220));
+                g.fillOval(px - (int) (4 * k), py - (int) (4 * k), T + (int) (8 * k), T + (int) (8 * k));
+            }
+            double su = T / 12.0;
+            sprite(g, STEVE, burning ? BURNT_PAL : STEVE_PAL, px + (T - 8 * su) / 2, py + T - 12 * su - k, su);
+            if (burning) {
+                if (!isTnt(pl)) {
+                    sprite(g, pulse ? FIRE_FLIP : FIRE, FIRE_PAL, px + T / 4.0, py + T * 5 / 12.0, T / 16.0);
+                    sprite(g, pulse ? FIRE : FIRE_FLIP, FIRE_PAL, px - k, py + 30 * k, T / 24.0);
+                    sprite(g, pulse ? FIRE : FIRE_FLIP, FIRE_PAL, px + T - 15 * k, py + 28 * k, T / 24.0);
+                }
+                g.setColor(new Color(90, 90, 90, 130));
+                for (int i = 0; i < 3; i++) {
+                    g.fillOval((int) (px + (10 + i * 7 + (pulse ? 3 : 0)) * k), (int) (py - (8 + i * 10) * k),
+                            (int) (12 * k), (int) (12 * k));
+                }
+            }
 
             if (game.won()) {
                 g.setColor(new Color(20, 40, 10, 170));
                 g.fillRect(ox, oy + h / 2 - 40, w, 80);
-                g.setFont(new Font(Font.MONOSPACED, Font.BOLD, Math.max(16, Math.min(30, w / 14))));
+                g.setFont(new Font(Font.MONOSPACED, Font.BOLD, Math.max(14, Math.min(30, w / 14))));
                 String t1 = "STEVE IS HOME!";
                 String t2 = "Building a new maze...";
                 FontMetrics fm = g.getFontMetrics();
@@ -320,32 +489,55 @@ public final class MazeApp extends JPanel {
             g.dispose();
         }
 
+        /** One of the 8x8 "pixels" of a tile; rounded so tiles of any size have no gaps. */
+        private void px(Graphics2D g, int x, int y, int i, int j, Color c) {
+            int x0 = x + i * T / 8, x1 = x + (i + 1) * T / 8;
+            int y0 = y + j * T / 8, y1 = y + (j + 1) * T / 8;
+            g.setColor(c);
+            g.fillRect(x0, y0, x1 - x0, y1 - y0);
+        }
+
+        private void tnt(Graphics2D g, int x, int y) {
+            int mg = Math.max(2, T / 12);
+            g.setColor(new Color(200, 45, 35));
+            g.fillRect(x + mg, y + mg, T - 2 * mg, T - 2 * mg);
+            g.setColor(new Color(130, 20, 15));
+            g.drawRect(x + mg, y + mg, T - 2 * mg - 1, T - 2 * mg - 1);
+            g.setColor(Color.WHITE);
+            int band = Math.max(8, T / 3);
+            g.fillRect(x + mg, y + T / 2 - band / 2, T - 2 * mg, band);
+            g.setColor(Color.BLACK);
+            g.setFont(new Font(Font.MONOSPACED, Font.BOLD, Math.max(8, T / 4)));
+            FontMetrics fm = g.getFontMetrics();
+            g.drawString("TNT", x + (T - fm.stringWidth("TNT")) / 2, y + T / 2 + fm.getAscent() / 2 - 1);
+        }
+
         private void sand(Graphics2D g, Maze m, int x, int y, int r, int c) {
-            int u = T / 8;
             for (int j = 0; j < 8; j++) {
-                for (int i = 0; i < 8; i++) {
-                    g.setColor(shade(SAND, noise(r, c, i, j), 3));
-                    g.fillRect(x + i * u, y + j * u, u, u);
-                }
+                for (int i = 0; i < 8; i++) px(g, x, y, i, j, shade(SAND, noise(r, c, i, j), 3));
             }
             // Shadow under a wall above.
             if (r > 0 && !m.open(new Cell(r - 1, c))) {
                 g.setColor(new Color(90, 60, 20, 70));
-                g.fillRect(x, y, T, u);
+                g.fillRect(x, y, T, Math.max(2, T / 8));
             }
         }
 
         private void wall(Graphics2D g, Maze m, int x, int y, int r, int c) {
-            int u = T / 8;
             boolean exposed = r + 1 >= m.height() || m.open(new Cell(r + 1, c));
             int grassRows = exposed ? 5 : 8;
             for (int j = 0; j < 8; j++) {
                 for (int i = 0; i < 8; i++) {
                     Color col = j < grassRows ? shade(GRASS, noise(r, c, i, j), 6)
                             : shade(j == 7 ? DIRT.darker() : DIRT, noise(r, c, i, j), 5);
-                    g.setColor(col);
-                    g.fillRect(x + i * u, y + j * u, u, u);
+                    px(g, x, y, i, j, col);
                 }
+            }
+            // Flowers growing on the grass (stable per cell, roughly one wall in three).
+            if (noise(r, c, 6, 6) < 3) {
+                double u = T / 16.0;
+                double off = (noise(r, c, 1, 6) - 3) * T / 40.0;
+                sprite(g, FLOWER, FLOWER_PALS[noise(r, c, 3, 5) % 3], x + (T - 5 * u) / 2 + off, y + T / 8.0, u);
             }
         }
     }

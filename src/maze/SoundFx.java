@@ -30,6 +30,8 @@ final class SoundFx {
         bank.put("bump_thud", pcm(mix(mix(thud(180, 60, 130, .85), mix(noise(45, .6, .30), tok(220, 60, .30))),
                 concat(new double[(int) (RATE * 0.085)], thud(140, 75, 90, .40)))));
         bank.put("bump", bank.get("explosion"));
+        // Burning: whoosh of flames, then sizzling crackle.
+        bank.put("burn", pcm(mix(fire(1000, .55), whoosh(260))));
         // Hint: glittery XP-orb sparkle, four rising bell notes.
         bank.put("hint", pcm(concat(bell(988, 80, .85), bell(1319, 80, .85),
                 bell(1760, 80, .85), bell(2349, 260, .85))));
@@ -110,6 +112,22 @@ final class SoundFx {
                     + crack * 0.35;
             s[i] = Math.tanh(v * 1.6) * 0.8 * vol * Math.min(1.0, i / (RATE * 0.001))
                     * Math.min(1.0, (1 - t) / 0.1);
+        }
+        return s;
+    }
+
+    /** Fire: bright hissing noise with random crackles and pops that fades out. */
+    private static double[] fire(int ms, double vol) {
+        int n = (int) (RATE * ms / 1000.0);
+        double[] s = new double[n];
+        double y = 0, pop = 1, crack = 0;
+        for (int i = 0; i < n; i++) {
+            double t = i / (double) n;
+            if (i % 400 == 0) pop = 0.3 + 0.7 * RNG.nextDouble();
+            y += 0.5 * ((RNG.nextDouble() * 2 - 1) - y);
+            crack *= 0.9;
+            if (RNG.nextDouble() < 0.003) crack = (RNG.nextBoolean() ? 1 : -1) * (0.5 + 0.4 * RNG.nextDouble());
+            s[i] = (y * pop * 0.7 + crack * 0.6) * vol * Math.pow(1 - t, 1.3) * Math.min(1.0, i / (RATE * 0.01));
         }
         return s;
     }
