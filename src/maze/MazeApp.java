@@ -2,7 +2,9 @@ package maze;
 
 import java.awt.*;
 import java.awt.event.ActionEvent;
+import java.awt.geom.Arc2D;
 import java.awt.geom.Ellipse2D;
+import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -12,12 +14,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.IntConsumer;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.LineBorder;
 
 public final class MazeApp extends JPanel {
     static final Maze DEMO = new Maze("S..#...", ".#.#.#.", "...#.#.", ".#...#E", ".......");
+
+    /** Jumlah level di menu Home. */
+    private static final int TOTAL_LEVELS = 15;
+    /** Lama hint tampil (milidetik). */
+    private static final int HINT_MS = 4000;
 
     // ---- Minecraft-style look ----
     private static final Color CREAM = new Color(252, 246, 228);
@@ -102,16 +110,21 @@ public final class MazeApp extends JPanel {
     private final SoundFx sound = new SoundFx();
     private final Random random = new Random();
 
-    private List<Cell> hint = null;             // seluruh jalur terpendek yang ditampilkan, null = tidak ada
+    private List<Cell> hint = null;             // jalur terpendek (disorot), null = hint tidak aktif
+    private Set<Cell> hintAll = null;           // semua sel yang bisa dijangkau dari posisi pemain
+    private Timer hintTimer;                    // menghapus hint setelah HINT_MS
     private int level = 0;                      // 0-based; level yang tampil = level + 1
-    private int unlockedMax = 5;                // level 1..5 terbuka di awal
-    private final JComboBox<Integer> levelBox = new JComboBox<>();
-    private boolean updatingBox;                // mencegah listener aktif saat isi dropdown diubah
+    private int unlocked = 1;                   // level tertinggi yang sudah terbuka (1..TOTAL_LEVELS)
+    private IconButton resultBtn;               // tombol hasil, hanya tampil setelah menang
 
     private final List<Cell> trail = new ArrayList<>();   // jalan yang dilalui pemain
     private List<Cell> bestPath = List.of();              // jalur terpendek (BFS) setelah menang
     private boolean showCompare;
     private int stars;
+
+    private boolean showPopup;               // pop-up kemenangan di tengah papan
+
+    private Runnable onHome = () -> { };
 
     private boolean pulse;
     private Timer burnTimer;
@@ -129,69 +142,56 @@ public final class MazeApp extends JPanel {
         message.setFont(PIXEL);
         message.setForeground(new Color(60, 40, 20));
 
-        // Baris 1: gerak + hint + restart + new maze + sound
+        // Satu baris ikon: gerak | hint, restart, maze baru, suara, home, (hasil saat menang)
         JPanel bar = new JPanel(new FlowLayout(FlowLayout.CENTER, 6, 0));
         bar.setOpaque(false);
-        direction(bar, "Up", "UP", "W", -1, 0);
-        direction(bar, "Down", "DOWN", "S", 1, 0);
-        direction(bar, "Left", "LEFT", "A", 0, -1);
-        direction(bar, "Right", "RIGHT", "D", 0, 1);
+        direction(bar, Glyph.LEFT, "Left (A)", "LEFT", "A", 0, -1);
+        direction(bar, Glyph.UP, "Up (W)", "UP", "W", -1, 0);
+        direction(bar, Glyph.DOWN, "Down (S)", "DOWN", "S", 1, 0);
+        direction(bar, Glyph.RIGHT, "Right (D)", "RIGHT", "D", 0, 1);
+        bar.add(Box.createHorizontalStrut(12));
 
-        JButton ask = button("Hint");
+        IconButton ask = new IconButton(Glyph.HINT, "Hint", 38);
         ask.addActionListener(e -> showHint());
         bar.add(ask);
-        JButton reset = button("Restart");
+        IconButton reset = new IconButton(Glyph.RESTART, "Restart level", 38);
         reset.addActionListener(e -> {
             cancelBurn();
             game().reset();
             resetRun();
-            hint = null;
+            clearHint();
             sound.play("click");
             draw("Restarted.");
         });
         bar.add(reset);
-        JButton fresh = button("New Maze");
+        IconButton fresh = new IconButton(Glyph.DICE, "New random maze", 38);
         fresh.addActionListener(e -> loadLevel(level + 1));   // acak ulang level yang sedang dimainkan
         bar.add(fresh);
-        JButton mute = button("Sound: ON");
+        IconButton mute = new IconButton(Glyph.SOUND_ON, "Sound on/off", 38);
         mute.addActionListener(e -> {
             boolean on = sound.toggle();
-            mute.setText(on ? "Sound: ON" : "Sound: OFF");
+            mute.setGlyph(on ? Glyph.SOUND_ON : Glyph.SOUND_OFF);
             sound.play("click");
         });
         bar.add(mute);
-
-        // Baris 2: compare + next level + pilih level
-        JPanel bar2 = new JPanel(new FlowLayout(FlowLayout.CENTER, 6, 0));
-        bar2.setOpaque(false);
-        JButton compare = button("Compare");
-        compare.addActionListener(e -> {
-            if (!game.won()) { draw("Finish the maze first."); return; }
-            showCompare = !showCompare;
+        IconButton home = new IconButton(Glyph.HOME, "Home", 38);
+        home.addActionListener(e -> {
+            cancelBurn();
+            clearHint();
             sound.play("click");
-            draw(showCompare ? "Green = shortest (BFS), Orange = your path." : resultText());
+            onHome.run();
         });
-        bar2.add(compare);
-        JButton next = button("Next Level");
-        next.addActionListener(e -> {
-            if (game.won()) loadLevel(level + 2); else draw("Finish the maze first.");
+        bar.add(home);
+        resultBtn = new IconButton(Glyph.TROPHY, "Show result", 38);
+        resultBtn.addActionListener(e -> {
+            if (!game.won()) { draw("Finish the maze first."); return; }
+            showCompare = false;
+            setPopup(true);
+            sound.play("click");
         });
-        bar2.add(next);
-        JLabel lv = new JLabel("Level:");
-        lv.setFont(PIXEL);
-        bar2.add(lv);
-        levelBox.setFont(PIXEL);
-        levelBox.setFocusable(false);   // supaya tombol panah/WASD tetap berfungsi
-        levelBox.addActionListener(e -> {
-            if (updatingBox || levelBox.getSelectedItem() == null) return;
-            loadLevel((Integer) levelBox.getSelectedItem());
-        });
-        bar2.add(levelBox);
-
-        JPanel controls = new JPanel(new GridLayout(2, 1, 0, 6));
-        controls.setOpaque(false);
-        controls.add(bar);
-        controls.add(bar2);
+        resultBtn.setVisible(false);
+        bar.add(resultBtn);
+        JPanel controls = bar;
 
         JPanel south = new JPanel(new BorderLayout(0, 6));
         south.setOpaque(false);
@@ -203,14 +203,45 @@ public final class MazeApp extends JPanel {
         add(south, BorderLayout.SOUTH);
 
         new Timer(450, e -> { pulse = !pulse; if (hint != null || burning || !hazards.isEmpty()) board.repaint(); }).start();
-        refreshLevelBox();
         resetRun();
         draw("Guide Steve home. Arrows / WASD / buttons.");
     }
 
     private GameState game() { return game; }
 
-    private JButton button(String text) {
+    // ---- API untuk layar Home ----
+    void setOnHome(Runnable r) { onHome = r; }
+    int unlocked() { return unlocked; }
+    void startLevel(int n) { loadLevel(Math.max(1, Math.min(n, unlocked))); }
+
+    private void goNext() {
+        if (!game.won()) { draw("Finish the maze first."); return; }
+        int n = level + 2;
+        if (n > TOTAL_LEVELS) { draw("You finished every level!"); return; }
+        if (n > unlocked) { draw("Level " + n + " is still locked."); return; }
+        loadLevel(n);
+    }
+
+    /** Sembunyikan pop-up supaya jejak pemain (oranye) dan jalur BFS (hijau) terlihat. */
+    private void viewPath() {
+        showCompare = true;
+        setPopup(false);
+        sound.play("click");
+        draw("Green = shortest (BFS), Orange = your path. Press Result to go back.");
+    }
+
+    private void setPopup(boolean on) {
+        showPopup = on;
+        board.popup.setVisible(on);
+        if (resultBtn != null) {
+            resultBtn.setVisible(game.won());
+            if (resultBtn.getParent() != null) resultBtn.getParent().revalidate();
+        }
+        board.revalidate();
+        board.repaint();
+    }
+
+    private static JButton button(String text) {
         JButton b = new JButton(text);
         b.setFont(PIXEL);
         b.setFocusPainted(false);
@@ -223,8 +254,8 @@ public final class MazeApp extends JPanel {
         return b;
     }
 
-    private void direction(JPanel bar, String label, String key, String altKey, int dr, int dc) {
-        Action action = new AbstractAction(label) {
+    private void direction(JPanel bar, Glyph glyph, String tip, String key, String altKey, int dr, int dc) {
+        Action action = new AbstractAction(tip) {
             public void actionPerformed(ActionEvent event) {
                 if (burning) return;
                 if (game.won()) { draw(resultText()); return; }
@@ -245,27 +276,26 @@ public final class MazeApp extends JPanel {
                 }
             }
         };
-        JButton b = button(label);
-        b.setAction(action);
-        b.setFont(PIXEL);
+        IconButton b = new IconButton(glyph, tip, 38);
+        b.addActionListener(action);
         bar.add(b);
         getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(key), key);
         getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(altKey), key);
         getActionMap().put(key, action);
     }
 
-    // ---- hint: seluruh jalur terpendek ----
+    // ---- hint: semua jalur yang bisa dilewati (terpendek disorot), tampil beberapa detik ----
     private void showHint() {
         if (burning) return;
         if (game.won()) { draw("Already at the house."); return; }
         try {
-            List<Cell> route = game.route();
-            if (route.size() > 1) {
-                hint = new ArrayList<>(route.subList(1, route.size()));   // buang posisi Steve sendiri
+            if (computeHint()) {
+                restartHintTimer();
                 sound.play("hint");
-                draw("Follow the glowing orbs! (" + hint.size() + " steps)");
+                draw("Blue orbs = every path you can take, green = shortest (" + hint.size()
+                        + " steps). Gone in " + HINT_MS / 1000 + "s.");
             } else {
-                hint = null;
+                clearHint();
                 sound.play("bump");
                 draw("No route to the house.");
             }
@@ -274,15 +304,50 @@ public final class MazeApp extends JPanel {
         }
     }
 
-    /** Jika Steve masih di jalur hint, buang sel yang sudah dilewati; jika menyimpang, hapus hint. */
+    /** Hitung ulang hint dari posisi Steve sekarang. False jika tidak ada rute. */
+    private boolean computeHint() {
+        List<Cell> route = game.route();
+        if (route.size() <= 1) return false;
+        hint = new ArrayList<>(route.subList(1, route.size()));   // buang posisi Steve sendiri
+        hintAll = reachable(game.maze(), game.player());
+        return true;
+    }
+
+    /** Semua sel terbuka yang bisa dijangkau dari 'from'. */
+    private static Set<Cell> reachable(Maze m, Cell from) {
+        Set<Cell> seen = new HashSet<>();
+        ArrayDeque<Cell> queue = new ArrayDeque<>();
+        seen.add(from);
+        queue.add(from);
+        while (!queue.isEmpty()) {
+            Cell cur = queue.poll();
+            for (Cell n : m.neighbours(cur)) {
+                if (seen.add(n)) queue.add(n);
+            }
+        }
+        return seen;
+    }
+
+    private void restartHintTimer() {
+        if (hintTimer != null) hintTimer.stop();
+        hintTimer = new Timer(HINT_MS, e -> { hint = null; hintAll = null; board.repaint(); });
+        hintTimer.setRepeats(false);
+        hintTimer.start();
+    }
+
+    private void clearHint() {
+        hint = null;
+        hintAll = null;
+        if (hintTimer != null) { hintTimer.stop(); hintTimer = null; }
+    }
+
+    /** Selama hint aktif, hitung ulang tiap Steve melangkah (timer tidak diulang). */
     private void updateHint() {
         if (hint == null) return;
-        int i = hint.indexOf(game.player());
-        if (i >= 0) {
-            hint = new ArrayList<>(hint.subList(i + 1, hint.size()));
-            if (hint.isEmpty()) hint = null;
-        } else {
-            hint = null;
+        try {
+            if (!computeHint()) clearHint();
+        } catch (UnsupportedOperationException e) {
+            clearHint();
         }
     }
 
@@ -291,18 +356,28 @@ public final class MazeApp extends JPanel {
         trail.clear();
         trail.add(game.player());
         showCompare = false;
+        setPopup(false);
     }
 
     private void finishLevel() {
         bestPath = new BfsFinder().path(game.maze(), game.maze().start(), game.maze().exit());
         stars = calcStars(game.moves(), bestPath.size() - 1);
+
+        // Level ini selesai -> buka level berikutnya (kalau ini level tertinggi yang terbuka).
+        boolean newlyUnlocked = false;
+        if (level + 1 == unlocked && unlocked < TOTAL_LEVELS) {
+            unlocked++;
+            newlyUnlocked = true;
+        }
+
+        clearHint();
+        setPopup(true);   // pop-up bintang + tombol di tengah papan
         sound.play("win");
-        draw(resultText());
+        draw(resultText() + (newlyUnlocked ? "  Level " + unlocked + " unlocked!" : ""));
     }
 
     private String resultText() {
-        return "Home! " + game.moves() + " moves (best " + (bestPath.size() - 1) + ") - "
-                + stars + "/5 stars. Press Compare.";
+        return "Steve is home! Orange = your trail. Press Result for the summary.";
     }
 
     /** 5 bintang jika langkah == optimal; makin boros makin sedikit. */
@@ -350,26 +425,14 @@ public final class MazeApp extends JPanel {
             hazards = placeHazards(game.maze(), Math.min(2 + level, 8));
         }
         resetRun();
-        hint = null;
+        clearHint();
         burns = 0;
-
-        // Sampai di level terakhir yang terbuka -> buka 5 level lagi.
-        while (n >= unlockedMax) unlockedMax += 5;
-        refreshLevelBox();
 
         sound.play("level");
         board.revalidate();
         draw(n == 1 ? "Guide Steve home." : "Level " + n + "! Beware of fire and TNT.");
         Window window = SwingUtilities.getWindowAncestor(this);
         if (window != null) window.pack();
-    }
-
-    private void refreshLevelBox() {
-        updatingBox = true;
-        levelBox.removeAllItems();
-        for (int i = 1; i <= unlockedMax; i++) levelBox.addItem(i);
-        levelBox.setSelectedItem(level + 1);
-        updatingBox = false;
     }
 
     private static String[] rows(Maze m) {
@@ -394,7 +457,7 @@ public final class MazeApp extends JPanel {
     private void burn() {
         burning = true;
         burns++;
-        hint = null;
+        clearHint();
         boolean tnt = isTnt(game.player());
         sound.play(tnt ? "explosion" : "burn");
         draw(tnt ? "BOOM! Steve got blasted!" : "Ouch! Steve is toast!");
@@ -402,7 +465,7 @@ public final class MazeApp extends JPanel {
             burning = false;
             game.reset();
             resetRun();
-            hint = null;
+            clearHint();
             sound.play("click");
             draw("Back to start. Avoid fire and TNT!");
         });
@@ -488,7 +551,13 @@ public final class MazeApp extends JPanel {
     private final class Board extends JComponent {
         private int T = 48;   // current tile size in pixels, recomputed on every paint
 
-        Board() { setOpaque(false); }
+        final Popup popup = new Popup();
+
+        Board() {
+            setOpaque(false);
+            setLayout(new GridBagLayout());
+            add(popup);   // di tengah papan, disembunyikan sampai menang
+        }
 
         /** Largest tile (16..64 px) that lets the whole maze fit into w x h. */
         private int fit(int w, int h, Maze m) {
@@ -553,26 +622,24 @@ public final class MazeApp extends JPanel {
                         new int[]{y + (int) (12 * k), y + (int) (36 * k), y + (int) (24 * k)}, 3);
             }
 
-            // Hint: seluruh jalur terpendek sebagai deretan XP orb.
-            if (hint != null) {
+            // Hint: semua jalur yang bisa dilewati (orb biru kecil), jalur terpendek disorot (orb hijau).
+            if (hint != null && hintAll != null) {
+                Set<Cell> onRoute = new HashSet<>(hint);
+                for (Cell hc : hintAll) {
+                    if (onRoute.contains(hc) || hc.equals(game.player()) || hazards.contains(hc)) continue;
+                    orb(g, ox, oy, hc, k, 0.45, new Color(90, 200, 255, 55),
+                            new Color(70, 170, 230), new Color(200, 240, 255));
+                }
                 for (int idx = 0; idx < hint.size(); idx++) {
-                    Cell hc = hint.get(idx);
-                    int cx = ox + hc.col() * T + T / 2, cy = oy + hc.row() * T + T / 2;
                     boolean next = (idx == 0);                 // orb pertama dibuat lebih besar
-                    double scale = next ? 1.0 : 0.6;
-                    double d = (pulse ? 20 : 16) * k * scale;
-                    g.setColor(new Color(190, 255, 60, next ? 90 : 60));
-                    g.fill(new Ellipse2D.Double(cx - d, cy - d, 2 * d, 2 * d));
-                    g.setColor(new Color(150, 220, 30));
-                    g.fill(new Ellipse2D.Double(cx - 9 * k * scale, cy - 9 * k * scale, 18 * k * scale, 18 * k * scale));
-                    g.setColor(new Color(235, 255, 140));
-                    g.fill(new Ellipse2D.Double(cx - 5 * k * scale, cy - 6 * k * scale, 7 * k * scale, 7 * k * scale));
+                    orb(g, ox, oy, hint.get(idx), k, next ? 1.0 : 0.6, new Color(190, 255, 60, next ? 90 : 60),
+                            new Color(150, 220, 30), new Color(235, 255, 140));
                 }
             }
 
-            // Perbandingan jalur: hijau tebal = BFS, oranye tipis = jalan pemain.
-            if (showCompare && game.won()) {
-                drawRoute(g, bestPath, ox, oy, new Color(60, 200, 60, 150), T / 3f);
+            // Setelah menang: jejak pemain selalu terlihat (oranye); Compare menambah jalur BFS (hijau).
+            if (game.won()) {
+                if (showCompare) drawRoute(g, bestPath, ox, oy, new Color(60, 200, 60, 150), T / 3f);
                 drawRoute(g, trail, ox, oy, new Color(230, 90, 20, 230), T / 8f);
             }
 
@@ -602,26 +669,19 @@ public final class MazeApp extends JPanel {
                 }
             }
 
-            // Overlay kemenangan + bintang (disembunyikan saat mode Compare).
-            if (game.won() && !showCompare) {
-                g.setColor(new Color(20, 40, 10, 170));
-                g.fillRect(ox, oy + h / 2 - 55, w, 110);
-                g.setFont(new Font(Font.MONOSPACED, Font.BOLD, Math.max(14, Math.min(30, w / 14))));
-                String t1 = "STEVE IS HOME!";
-                FontMetrics fm = g.getFontMetrics();
-                g.setColor(new Color(255, 230, 90));
-                g.drawString(t1, ox + (w - fm.stringWidth(t1)) / 2, oy + h / 2 - 25);
-                double r = Math.max(10, Math.min(18, w / 30.0));
-                for (int i = 0; i < 5; i++) {
-                    star(g, ox + w / 2.0 + (i - 2) * r * 2.6, oy + h / 2.0 + 5, r, i < stars);
-                }
-                g.setFont(PIXEL);
-                fm = g.getFontMetrics();
-                String t2 = game.moves() + " moves | best " + (bestPath.size() - 1);
-                g.setColor(Color.WHITE);
-                g.drawString(t2, ox + (w - fm.stringWidth(t2)) / 2, oy + h / 2 + 48);
-            }
             g.dispose();
+        }
+
+        private void orb(Graphics2D g, int ox, int oy, Cell c, double k, double scale,
+                         Color glow, Color body, Color shine) {
+            int cx = ox + c.col() * T + T / 2, cy = oy + c.row() * T + T / 2;
+            double d = (pulse ? 20 : 16) * k * scale;
+            g.setColor(glow);
+            g.fill(new Ellipse2D.Double(cx - d, cy - d, 2 * d, 2 * d));
+            g.setColor(body);
+            g.fill(new Ellipse2D.Double(cx - 9 * k * scale, cy - 9 * k * scale, 18 * k * scale, 18 * k * scale));
+            g.setColor(shine);
+            g.fill(new Ellipse2D.Double(cx - 5 * k * scale, cy - 6 * k * scale, 7 * k * scale, 7 * k * scale));
         }
 
         private void drawRoute(Graphics2D g, List<Cell> route, int ox, int oy, Color col, float width) {
@@ -688,6 +748,211 @@ public final class MazeApp extends JPanel {
         }
     }
 
+    private enum Glyph { UP, DOWN, LEFT, RIGHT, HINT, RESTART, DICE, SOUND_ON, SOUND_OFF, HOME, TROPHY, NEXT, PATH, PLAY }
+
+    /** Tombol persegi bergaya Minecraft dengan ikon yang digambar lewat kode (tanpa file gambar). */
+    private static final class IconButton extends JButton {
+        private Glyph glyph;
+        private final int size;
+
+        IconButton(Glyph glyph, String tip, int size) {
+            this.glyph = glyph;
+            this.size = size;
+            setToolTipText(tip);
+            setFocusable(false);        // supaya panah/WASD tetap berfungsi
+            setFocusPainted(false);
+            setBorderPainted(false);
+            setContentAreaFilled(false);
+            setRolloverEnabled(true);
+            setPreferredSize(new Dimension(size, size));
+            getAccessibleContext().setAccessibleName(tip);
+        }
+
+        void setGlyph(Glyph g) { glyph = g; repaint(); }
+
+        @Override protected void paintComponent(Graphics g0) {
+            Graphics2D g = (Graphics2D) g0.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            ButtonModel m = getModel();
+            Color base = new Color(110, 170, 60);
+            g.setColor(m.isPressed() ? base.darker() : m.isRollover() ? new Color(135, 195, 80) : base);
+            g.fillRect(0, 0, size, size);
+            g.setColor(new Color(255, 255, 255, 40));
+            g.fillRect(2, 2, size - 4, size / 3);
+            g.setColor(WOOD_DARK);
+            g.setStroke(new BasicStroke(2));
+            g.drawRect(1, 1, size - 3, size - 3);
+            g.translate(size / 2.0, size / 2.0 + (m.isPressed() ? 1 : 0));
+            g.scale(size / 28.0, size / 28.0);
+            drawGlyph(g, glyph);
+            g.dispose();
+        }
+    }
+
+    /** Ikon digambar di sistem koordinat -10..10 yang berpusat di tengah tombol. */
+    private static void drawGlyph(Graphics2D g, Glyph k) {
+        g.setColor(Color.WHITE);
+        g.setStroke(new BasicStroke(2.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        switch (k) {
+            case UP, RIGHT, DOWN, LEFT -> {
+                double rot = k == Glyph.UP ? 0 : k == Glyph.RIGHT ? Math.PI / 2
+                        : k == Glyph.DOWN ? Math.PI : -Math.PI / 2;
+                g.rotate(rot);
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(0, -9); p.lineTo(9, 1); p.lineTo(4, 1); p.lineTo(4, 9);
+                p.lineTo(-4, 9); p.lineTo(-4, 1); p.lineTo(-9, 1); p.closePath();
+                g.fill(p);
+            }
+            case HINT -> {
+                g.setColor(new Color(255, 225, 70));
+                g.fill(new Ellipse2D.Double(-7, -10, 14, 14));
+                g.setColor(new Color(255, 255, 200));
+                g.fill(new Ellipse2D.Double(-4, -8, 5, 5));
+                g.setColor(Color.WHITE);
+                g.fillRoundRect(-4, 4, 8, 3, 2, 2);
+                g.fillRoundRect(-3, 8, 6, 3, 2, 2);
+            }
+            case RESTART -> {
+                g.draw(new Arc2D.Double(-8, -8, 16, 16, 90, 270, Arc2D.OPEN));
+                Path2D.Double a = new Path2D.Double();
+                a.moveTo(8, -6); a.lineTo(3.5, 0.5); a.lineTo(12.5, 0.5); a.closePath();
+                g.fill(a);
+            }
+            case DICE -> {
+                g.fillRoundRect(-9, -9, 18, 18, 5, 5);
+                g.setColor(new Color(60, 110, 30));
+                double[][] pips = {{-4, -4}, {4, 4}, {0, 0}, {4, -4}, {-4, 4}};
+                for (double[] d : pips) g.fill(new Ellipse2D.Double(d[0] - 1.8, d[1] - 1.8, 3.6, 3.6));
+            }
+            case SOUND_ON, SOUND_OFF -> {
+                Path2D.Double sp = new Path2D.Double();
+                sp.moveTo(-10, -3); sp.lineTo(-6, -3); sp.lineTo(-1, -8); sp.lineTo(-1, 8);
+                sp.lineTo(-6, 3); sp.lineTo(-10, 3); sp.closePath();
+                g.fill(sp);
+                if (k == Glyph.SOUND_ON) {
+                    g.draw(new Arc2D.Double(-4, -5, 10, 10, -50, 100, Arc2D.OPEN));
+                    g.draw(new Arc2D.Double(-8, -9, 18, 18, -50, 100, Arc2D.OPEN));
+                } else {
+                    g.setColor(new Color(255, 120, 110));
+                    g.draw(new Line2D.Double(3, -4, 10, 4));
+                    g.draw(new Line2D.Double(10, -4, 3, 4));
+                }
+            }
+            case HOME -> {
+                Path2D.Double roof = new Path2D.Double();
+                roof.moveTo(-11, 0); roof.lineTo(0, -10); roof.lineTo(11, 0); roof.closePath();
+                g.fill(roof);
+                g.fillRect(-7, 0, 14, 10);
+                g.setColor(new Color(110, 170, 60));
+                g.fillRect(-2, 3, 4, 7);
+            }
+            case TROPHY -> {
+                g.setColor(new Color(255, 215, 40));
+                Path2D.Double cup = new Path2D.Double();
+                cup.moveTo(-6, -9); cup.lineTo(6, -9); cup.lineTo(5, 0); cup.lineTo(0, 3);
+                cup.lineTo(-5, 0); cup.closePath();
+                g.fill(cup);
+                g.draw(new Arc2D.Double(-11, -8, 8, 8, 90, 180, Arc2D.OPEN));
+                g.draw(new Arc2D.Double(3, -8, 8, 8, -90, 180, Arc2D.OPEN));
+                g.fillRect(-1, 3, 2, 4);
+                g.fillRect(-5, 7, 10, 3);
+            }
+            case NEXT -> {
+                Path2D.Double a = new Path2D.Double();
+                a.moveTo(-10, -8); a.lineTo(-1, 0); a.lineTo(-10, 8); a.closePath();
+                Path2D.Double b = new Path2D.Double();
+                b.moveTo(0, -8); b.lineTo(9, 0); b.lineTo(0, 8); b.closePath();
+                g.fill(a);
+                g.fill(b);
+            }
+            case PATH -> {
+                Path2D.Double z = new Path2D.Double();
+                z.moveTo(-8, 8); z.lineTo(-8, 1); z.lineTo(2, 1); z.lineTo(2, -6); z.lineTo(8, -6);
+                g.draw(z);
+                g.setColor(new Color(255, 215, 40));
+                g.fill(new Ellipse2D.Double(5, -9, 6, 6));
+                g.setColor(new Color(190, 255, 60));
+                g.fill(new Ellipse2D.Double(-11, 5, 6, 6));
+            }
+            case PLAY -> {
+                Path2D.Double t = new Path2D.Double();
+                t.moveTo(-6, -9); t.lineTo(9, 0); t.lineTo(-6, 9); t.closePath();
+                g.fill(t);
+            }
+        }
+    }
+
+    /** Isi pop-up: judul, bintang, langkah pemain vs langkah terbaik (BFS). */
+    private final class WinInfo extends JComponent {
+        WinInfo() { setPreferredSize(new Dimension(320, 100)); }
+
+        @Override protected void paintComponent(Graphics g0) {
+            Graphics2D g = (Graphics2D) g0.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            int w = getWidth();
+            g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 24));
+            FontMetrics fm = g.getFontMetrics();
+            String title = "STEVE IS HOME!";
+            g.setColor(new Color(255, 230, 90));
+            g.drawString(title, (w - fm.stringWidth(title)) / 2, 30);
+            double r = 14, step = r * 2.5;
+            for (int i = 0; i < 5; i++) star(g, w / 2.0 + (i - 2) * step, 60, r, i < stars);
+            g.setFont(PIXEL);
+            fm = g.getFontMetrics();
+            String info = game.moves() + " moves | best " + Math.max(0, bestPath.size() - 1);
+            g.setColor(Color.WHITE);
+            g.drawString(info, (w - fm.stringWidth(info)) / 2, 94);
+            g.dispose();
+        }
+    }
+
+    /** Pop-up kemenangan di tengah papan: info + tombol Next Level / Replay / View Path / Home. */
+    private final class Popup extends JPanel {
+        Popup() {
+            super(new BorderLayout(0, 8));
+            setOpaque(false);
+            setBorder(new EmptyBorder(12, 16, 14, 16));
+            add(new WinInfo(), BorderLayout.CENTER);
+
+            IconButton home = new IconButton(Glyph.HOME, "Home", 52);
+            home.addActionListener(e -> {
+                clearHint();
+                sound.play("click");
+                onHome.run();
+            });
+            IconButton replay = new IconButton(Glyph.RESTART, "Replay level", 52);
+            replay.addActionListener(e -> {
+                game.reset();
+                resetRun();
+                clearHint();
+                sound.play("click");
+                draw("Replay! Try to match the best path.");
+            });
+            IconButton path = new IconButton(Glyph.PATH, "Your path vs shortest path", 52);
+            path.addActionListener(e -> viewPath());
+            IconButton next = new IconButton(Glyph.NEXT, "Next level", 52);
+            next.addActionListener(e -> goNext());
+            JPanel buttons = new JPanel(new FlowLayout(FlowLayout.CENTER, 10, 0));
+            buttons.setOpaque(false);
+            buttons.add(home);
+            buttons.add(replay);
+            buttons.add(path);
+            buttons.add(next);
+            add(buttons, BorderLayout.SOUTH);
+            setVisible(false);
+        }
+
+        @Override protected void paintComponent(Graphics g0) {
+            Graphics2D g = (Graphics2D) g0.create();
+            g.setColor(new Color(20, 40, 10, 215));
+            g.fillRect(0, 0, getWidth(), getHeight());
+            g.setColor(WOOD_DARK);
+            g.setStroke(new BasicStroke(4));
+            g.drawRect(2, 2, getWidth() - 5, getHeight() - 5);
+            g.dispose();
+        }
+    }
+
     private static final class Banner extends JComponent {
         Banner() { setPreferredSize(new Dimension(300, 70)); }
 
@@ -721,11 +986,472 @@ public final class MazeApp extends JPanel {
         }
     }
 
+    /** Layar beranda: peta taman. Level = batu pijakan di jalan setapak menuju rumah Steve. */
+    private static final class Home extends JPanel {
+        private static final String[] TREE = {
+            "..LLL..",
+            ".LLGLL.",
+            "LLGLLGL",
+            "LGLLLGL",
+            ".LLGLL.",
+            "...B...",
+            "...B..."
+        };
+        private static final Map<Character, Color> TREE_PAL = Map.of(
+            'L', new Color(70, 155, 50), 'G', new Color(44, 118, 36), 'B', new Color(105, 72, 40));
+
+        private static final String[] BUSH = {
+            ".LLLLL.",
+            "LLRLLLL",
+            "LLLLLRL",
+            "GGGGGGG"
+        };
+        private static final Map<Character, Color> BUSH_PAL = Map.of(
+            'L', new Color(60, 145, 45), 'G', new Color(40, 105, 32), 'R', new Color(215, 45, 55));
+        private static final String[] MUSHROOM = {
+            ".RRR.",
+            "RWRRR",
+            "RRRWR",
+            "..S..",
+            "..S.."
+        };
+        private static final Map<Character, Color> MUSHROOM_PAL = Map.of(
+            'R', new Color(210, 50, 40), 'W', Color.WHITE, 'S', new Color(232, 222, 200));
+        private static final String[] PUMPKIN = {
+            "..S...",
+            ".OOOO.",
+            "OOOOOO",
+            "OOOOOO",
+            ".OOOO."
+        };
+        private static final Map<Character, Color> PUMPKIN_PAL = Map.of(
+            'O', new Color(228, 128, 30), 'S', new Color(50, 100, 25));
+        private static final String[] TUFT = {
+            "..G..",
+            "G.G.G",
+            "GGGGG"
+        };
+        private static final Map<Character, Color> TUFT_PAL = Map.of('G', new Color(48, 128, 38));
+        private static final String[] SHEEP = {
+            "..WWWW...",
+            ".WWWWWWSS",
+            "WWWWWWWSK",
+            "WWWWWWWSS",
+            ".WWWWWW..",
+            "..L..L..."
+        };
+        private static final String[] SHEEP_FLIP = flip(SHEEP);
+        private static final Map<Character, Color> SHEEP_PAL = Map.of(
+            'W', new Color(240, 240, 240), 'S', new Color(200, 170, 140),
+            'K', new Color(40, 40, 40), 'L', new Color(90, 90, 90));
+        private static final String[] CHICKEN = {
+            "...RR.",
+            "..WWWY",
+            "WWWWW.",
+            "WWWWW.",
+            ".WWW..",
+            "..O.O."
+        };
+        private static final String[] CHICKEN_FLIP = flip(CHICKEN);
+        private static final Map<Character, Color> CHICKEN_PAL = Map.of(
+            'R', new Color(215, 40, 40), 'W', new Color(250, 250, 245),
+            'Y', new Color(250, 190, 40), 'O', new Color(230, 140, 30));
+
+        private final MazeApp app;
+        private final MapView map = new MapView();
+        private final JLabel info = new JLabel(" ", SwingConstants.CENTER);
+        private IntConsumer onPlay = n -> { };
+
+        Home(MazeApp app) {
+            super(new BorderLayout(8, 8));
+            this.app = app;
+            setBackground(CREAM);
+            setBorder(new EmptyBorder(12, 12, 12, 12));
+
+            JLabel title = new JLabel("SELECT LEVEL", SwingConstants.CENTER);
+            title.setFont(new Font(Font.MONOSPACED, Font.BOLD, 22));
+            title.setForeground(new Color(60, 40, 20));
+            JPanel center = new JPanel(new BorderLayout(0, 8));
+            center.setOpaque(false);
+            center.add(title, BorderLayout.NORTH);
+            center.add(map, BorderLayout.CENTER);
+
+            IconButton play = new IconButton(Glyph.PLAY, "Play", 56);
+            play.addActionListener(e -> onPlay.accept(app.unlocked()));
+            JPanel playWrap = new JPanel(new FlowLayout(FlowLayout.CENTER));
+            playWrap.setOpaque(false);
+            playWrap.add(play);
+            info.setFont(PIXEL);
+            info.setForeground(new Color(60, 40, 20));
+            JPanel south = new JPanel(new BorderLayout(0, 6));
+            south.setOpaque(false);
+            south.add(playWrap, BorderLayout.NORTH);
+            south.add(info, BorderLayout.SOUTH);
+
+            add(new Banner(), BorderLayout.NORTH);
+            add(center, BorderLayout.CENTER);
+            add(south, BorderLayout.SOUTH);
+            refresh();
+        }
+
+        void setOnPlay(IntConsumer c) { onPlay = c; }
+
+        /** Perbarui teks dan peta sesuai progres terbaru. */
+        void refresh() {
+            int unlocked = app.unlocked();
+            info.setText(unlocked >= TOTAL_LEVELS
+                    ? "All levels unlocked! Click a stone to play."
+                    : "Click a stone to play. Finish a level to unlock the next one.  (" + unlocked + "/" + TOTAL_LEVELS + ")");
+            map.repaint();
+        }
+
+        private final class MapView extends JComponent {
+            private int hover = -1;
+            private boolean pulse;
+            private int tick;
+
+            MapView() {
+                setPreferredSize(new Dimension(760, 400));
+                new Timer(180, e -> { tick++; pulse = (tick / 2) % 2 == 0; repaint(); }).start();
+                addMouseMotionListener(new java.awt.event.MouseMotionAdapter() {
+                    @Override public void mouseMoved(java.awt.event.MouseEvent e) {
+                        int n = hit(e.getX(), e.getY());
+                        if (n != hover) {
+                            hover = n;
+                            setCursor(n > 0 && n <= app.unlocked()
+                                    ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) : Cursor.getDefaultCursor());
+                            repaint();
+                        }
+                    }
+                });
+                addMouseListener(new java.awt.event.MouseAdapter() {
+                    @Override public void mouseClicked(java.awt.event.MouseEvent e) {
+                        int n = hit(e.getX(), e.getY());
+                        if (n < 0) return;
+                        if (n <= app.unlocked()) onPlay.accept(n);
+                        else info.setText("Level " + n + " is locked. Finish level " + (n - 1) + " first.");
+                    }
+                    @Override public void mouseExited(java.awt.event.MouseEvent e) { hover = -1; repaint(); }
+                });
+            }
+
+            /** Titik tengah level n (1..TOTAL_LEVELS): jalan berkelok kiri-kanan, 5 batu per baris. */
+            private Point center(int n) {
+                int i = n - 1, row = i / 5, c = i % 5;
+                if (row % 2 == 1) c = 4 - c;
+                int mx = Math.max(60, getWidth() / 10), my = Math.max(72, getHeight() / 5);
+                int x = mx + c * (getWidth() - 2 * mx) / 4;
+                int y = my + row * (getHeight() - 2 * my) / 2 + (int) Math.round(Math.sin(i * 1.7) * 9);
+                return new Point(x, y);
+            }
+
+            private int radius() {
+                return Math.max(20, Math.min(34, Math.min(getWidth() / 24, getHeight() / 12)));
+            }
+
+            private int hit(int x, int y) {
+                int r = radius();
+                for (int n = 1; n <= TOTAL_LEVELS; n++) {
+                    Point c = center(n);
+                    if (Math.hypot(x - c.x, y - c.y) <= r + 6) return n;
+                }
+                return -1;
+            }
+
+            private boolean nearPath(double x, double y, double limit) {
+                for (int n = 1; n < TOTAL_LEVELS; n++) {
+                    Point a = center(n), b = center(n + 1);
+                    double dx = b.x - a.x, dy = b.y - a.y;
+                    double t = ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy);
+                    t = Math.max(0, Math.min(1, t));
+                    if (Math.hypot(x - (a.x + t * dx), y - (a.y + t * dy)) < limit) return true;
+                }
+                return false;
+            }
+
+            private boolean inPond(List<int[]> ponds, int x, int y) {
+                for (int[] q : ponds) {
+                    double dx = (x - q[0]) / (q[2] + 14.0), dy = (y - q[1]) / (q[3] + 14.0);
+                    if (dx * dx + dy * dy < 1) return true;
+                }
+                return false;
+            }
+
+            private void pond(Graphics2D g, int x, int y, int rx, int ry) {
+                g.setColor(new Color(224, 208, 150));
+                g.fill(new Ellipse2D.Double(x - rx - 5, y - ry - 5, 2 * rx + 10, 2 * ry + 10));
+                g.setColor(new Color(58, 112, 215));
+                g.fill(new Ellipse2D.Double(x - rx, y - ry, 2 * rx, 2 * ry));
+                g.setColor(new Color(95, 155, 240));
+                g.fill(new Ellipse2D.Double(x - rx * 0.6, y - ry * 0.6, rx * 1.2, ry * 0.7));
+                g.setColor(new Color(60, 150, 50));
+                g.fill(new Ellipse2D.Double(x + rx * 0.2, y, rx * 0.35, ry * 0.4));
+                g.fill(new Ellipse2D.Double(x - rx * 0.6, y + ry * 0.2, rx * 0.3, ry * 0.35));
+                g.setColor(new Color(255, 150, 190));
+                g.fill(new Ellipse2D.Double(x + rx * 0.3, y + ry * 0.05, 5, 5));
+                g.setColor(new Color(255, 255, 255, 110));
+                g.setStroke(new BasicStroke(1.5f));
+                double k = pulse ? 1.0 : 0.8;
+                g.draw(new Ellipse2D.Double(x - rx * 0.45 * k, y - ry * 0.35 * k, rx * 0.9 * k, ry * 0.7 * k));
+                g.setStroke(new BasicStroke(1));
+            }
+
+            private Path2D.Double polyline(int from, int to) {
+                Path2D.Double p = new Path2D.Double();
+                for (int n = from; n <= to; n++) {
+                    Point c = center(n);
+                    if (n == from) p.moveTo(c.x, c.y); else p.lineTo(c.x, c.y);
+                }
+                return p;
+            }
+
+            @Override protected void paintComponent(Graphics g0) {
+                Graphics2D g = (Graphics2D) g0.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                int w = getWidth(), h = getHeight(), R = radius();
+                int unlocked = app.unlocked();
+
+                // Rumput.
+                int cell = 12;
+                for (int r = 0; r * cell < h; r++) {
+                    for (int c = 0; c * cell < w; c++) {
+                        g.setColor(shade(GRASS, noise(r, c, 0, 0), 5));
+                        g.fillRect(c * cell, r * cell, cell, cell);
+                    }
+                }
+
+                // Kolam kecil di area kosong.
+                List<int[]> ponds = new ArrayList<>();   // x, y, rx, ry
+                for (int gy = 1; gy * 60 < h - 60 && ponds.size() < 3; gy++) {
+                    for (int gx = 1; gx * 60 < w - 60 && ponds.size() < 3; gx++) {
+                        if (noise(gy, gx, 7, 7) != 0) continue;
+                        int x = gx * 60, y = gy * 60;
+                        if (nearPath(x, y, R * 2.9)) continue;
+                        boolean apart = true;
+                        for (int[] q : ponds) if (Math.hypot(q[0] - x, q[1] - y) < R * 6) apart = false;
+                        if (apart) ponds.add(new int[]{x, y, (int) (R * 1.7), R});
+                    }
+                }
+                for (int[] q : ponds) pond(g, q[0], q[1], q[2], q[3]);
+
+                // Taman ramai: pohon, bunga, semak, jamur, labu, rumput, domba dan ayam.
+                double U = R / 10.0;
+                int cs = 30;
+                for (int gy = 0; gy * cs < h - 34; gy++) {
+                    for (int gx = 0; gx * cs < w; gx++) {
+                        int n = noise(gy, gx, 2, 3), m = noise(gy, gx, 6, 2);
+                        if (n > 5 && m != 0) continue;
+                        int x = gx * cs + cs / 2 + (noise(gy, gx, 5, 1) - 3) * 4;
+                        int y = gy * cs + cs / 2 + (noise(gy, gx, 1, 5) - 3) * 4;
+                        if (x < 16 || x > w - 16) continue;
+                        if (inPond(ponds, x, y)) continue;
+                        if (nearPath(x, y, n == 0 ? R * 2.4 : R * 1.6)) continue;
+                        boolean right = (noise(gy, gx, 3, 3) & 1) == 0;
+                        double bob = pulse ? U : 0;
+                        switch (n) {
+                            case 0 -> sprite(g, TREE, TREE_PAL, x - 3.5 * U * 1.6, y - 6 * U * 1.6, U * 1.6);
+                            case 1, 2 -> sprite(g, FLOWER, FLOWER_PALS[m % 3], x - 2.5 * U, y - 3 * U, U);
+                            case 3 -> sprite(g, BUSH, BUSH_PAL, x - 3.5 * U * 1.1, y - 2 * U * 1.1, U * 1.1);
+                            case 4 -> {
+                                if (m < 4) sprite(g, MUSHROOM, MUSHROOM_PAL, x - 2.5 * U, y - 2.5 * U, U);
+                                else sprite(g, PUMPKIN, PUMPKIN_PAL, x - 3 * U, y - 2.5 * U, U);
+                            }
+                            case 5 -> sprite(g, TUFT, TUFT_PAL, x - 2.5 * U, y - 1.5 * U, U);
+                            case 6 -> sprite(g, right ? SHEEP : SHEEP_FLIP, SHEEP_PAL,
+                                    x - 4.5 * U * 0.9, y - 3 * U * 0.9 - bob, U * 0.9);
+                            default -> sprite(g, right ? CHICKEN : CHICKEN_FLIP, CHICKEN_PAL,
+                                    x - 3 * U * 0.9, y - 3 * U * 0.9 - bob, U * 0.9);
+                        }
+                    }
+                }
+
+                // Pagar kayu di tepi bawah taman.
+                int fy = h - 24;
+                g.setColor(new Color(150, 105, 55));
+                g.fillRect(0, fy + 6, w, 4);
+                g.fillRect(0, fy + 15, w, 4);
+                for (int x = 6; x < w; x += 28) {
+                    g.setColor(new Color(120, 80, 40));
+                    g.fillRect(x, fy, 6, 24);
+                    g.setColor(new Color(175, 130, 75));
+                    g.fillRect(x, fy, 6, 3);
+                }
+
+                // Jalan setapak: bagian yang sudah terbuka terang, sisanya pudar.
+                float outer = R * 1.5f, inner = R * 1.15f;
+                BasicStroke so = new BasicStroke(outer, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
+                BasicStroke si = new BasicStroke(inner, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
+                if (unlocked < TOTAL_LEVELS) {
+                    Path2D.Double rest = polyline(unlocked, TOTAL_LEVELS);
+                    g.setStroke(so);
+                    g.setColor(new Color(134, 96, 67, 90));
+                    g.draw(rest);
+                    g.setStroke(si);
+                    g.setColor(new Color(241, 227, 178, 90));
+                    g.draw(rest);
+                }
+                if (unlocked > 1) {
+                    Path2D.Double open = polyline(1, unlocked);
+                    g.setStroke(so);
+                    g.setColor(DIRT);
+                    g.draw(open);
+                    g.setStroke(si);
+                    g.setColor(SAND);
+                    g.draw(open);
+                }
+                g.setStroke(new BasicStroke(1));
+
+                // Batu pijakan / rumah.
+                for (int n = 1; n <= TOTAL_LEVELS; n++) drawNode(g, n, R, unlocked);
+
+                // Steve berdiri di level yang sedang dimainkan.
+                Point cur = center(unlocked);
+                double u = R / 9.0;
+                double sx = cur.x - 4 * u - (unlocked == TOTAL_LEVELS ? R * 1.7 : 0);
+                double sy = (unlocked == TOTAL_LEVELS ? cur.y + R * 0.6 : cur.y - R * 0.55) - 12 * u
+                        - (pulse ? 2 : 0);
+                g.setColor(new Color(0, 0, 0, 55));
+                g.fill(new Ellipse2D.Double(sx - u, sy + 12 * u - u, 10 * u, 2.5 * u));
+                sprite(g, STEVE, STEVE_PAL, sx, sy, u);
+
+                // Papan "START" di bawah level 1.
+                Point s1 = center(1);
+                int sy1 = s1.y + (int) (R * 1.15);
+                g.setColor(new Color(105, 72, 40));
+                g.fillRect(s1.x - 2, sy1 + 14, 4, 14);
+                g.setColor(new Color(205, 165, 100));
+                g.fillRect(s1.x - 27, sy1, 54, 17);
+                g.setColor(WOOD_DARK);
+                g.setStroke(new BasicStroke(2));
+                g.drawRect(s1.x - 27, sy1, 54, 17);
+                g.setStroke(new BasicStroke(1));
+                g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 11));
+                FontMetrics sfm = g.getFontMetrics();
+                g.setColor(new Color(60, 40, 20));
+                g.drawString("START", s1.x - sfm.stringWidth("START") / 2, sy1 + 13);
+
+                // Obor di kiri-kanan rumah.
+                Point hc = center(TOTAL_LEVELS);
+                double tu = R / 14.0;
+                for (int side = -1; side <= 1; side += 2) {
+                    int tx = hc.x + side * (int) (R * 1.5), ty = hc.y + (int) (R * 0.3);
+                    g.setColor(new Color(110, 75, 40));
+                    g.fillRect(tx - 2, ty, 4, (int) (R * 0.7));
+                    sprite(g, (pulse ^ (side > 0)) ? FIRE_FLIP : FIRE, FIRE_PAL, tx - 4 * tu, ty - 8 * tu, tu);
+                }
+
+                // Kupu-kupu beterbangan.
+                Color[] wing = {new Color(255, 170, 40), new Color(250, 120, 200), new Color(120, 190, 255)};
+                double t = tick * 0.25;
+                for (int i = 0; i < 6; i++) {
+                    double bx = w * (0.10 + 0.17 * i) + Math.cos(t + i * 2.1) * 26;
+                    double by = h * (0.18 + 0.14 * ((i * 3) % 5)) + Math.sin(t * 1.3 + i) * 14;
+                    double ww = ((tick + i) % 2 == 0) ? 5 : 2.5;
+                    g.setColor(wing[i % 3]);
+                    g.fill(new Ellipse2D.Double(bx - ww - 1, by - 3, ww, 6));
+                    g.fill(new Ellipse2D.Double(bx + 1, by - 3, ww, 6));
+                    g.setColor(new Color(40, 30, 20));
+                    g.fillRect((int) bx - 1, (int) by - 3, 2, 7);
+                }
+                g.dispose();
+            }
+
+            private void drawNode(Graphics2D g, int n, int R, int unlocked) {
+                Point c = center(n);
+                boolean locked = n > unlocked, done = n < unlocked, current = n == unlocked;
+                boolean isHouse = n == TOTAL_LEVELS;
+
+                if (hover == n && !locked) {
+                    g.setColor(new Color(255, 255, 255, 170));
+                    g.fill(new Ellipse2D.Double(c.x - R - 7, c.y - R - 7, 2 * R + 14, 2 * R + 14));
+                }
+                if (current) {
+                    double d = R * (pulse ? 1.45 : 1.3);
+                    g.setColor(new Color(190, 255, 60, 110));
+                    g.fill(new Ellipse2D.Double(c.x - d, c.y - d, 2 * d, 2 * d));
+                }
+
+                if (isHouse) {
+                    double hu = R * 2.2 / 10;
+                    double hx = c.x - 5 * hu, hy = c.y - 4 * hu;
+                    sprite(g, HOUSE, HOUSE_PAL, hx, hy, hu);
+                    if (locked) {
+                        g.setColor(new Color(128, 128, 128, 130));
+                        g.fillRect((int) hx, (int) hy, (int) (10 * hu), (int) (8 * hu));
+                    }
+                    g.setFont(PIXEL);
+                    FontMetrics fm = g.getFontMetrics();
+                    g.setColor(new Color(255, 255, 255));
+                    String t = String.valueOf(n);
+                    g.drawString(t, c.x - fm.stringWidth(t) / 2, (int) (hy + 8 * hu) + 16);
+                    return;
+                }
+
+                // Batu bulat.
+                g.setColor(new Color(0, 0, 0, 60));
+                g.fill(new Ellipse2D.Double(c.x - R, c.y - R + R * 0.25, 2 * R, 2 * R));
+                Color body = locked ? new Color(150, 150, 150)
+                        : done ? new Color(80, 130, 200) : new Color(110, 170, 60);
+                g.setColor(body);
+                g.fill(new Ellipse2D.Double(c.x - R, c.y - R, 2 * R, 2 * R));
+                g.setColor(shade(body, 5, 8));
+                g.fill(new Ellipse2D.Double(c.x - R * 0.7, c.y - R * 0.8, R * 0.9, R * 0.6));
+                g.setColor(WOOD_DARK);
+                g.setStroke(new BasicStroke(3));
+                g.draw(new Ellipse2D.Double(c.x - R, c.y - R, 2 * R, 2 * R));
+                g.setStroke(new BasicStroke(1));
+
+                if (locked) {
+                    // Gembok.
+                    g.setColor(new Color(70, 70, 70));
+                    g.setStroke(new BasicStroke(3));
+                    g.drawArc((int) (c.x - R * 0.25), (int) (c.y - R * 0.55), (int) (R * 0.5), (int) (R * 0.7), 0, 180);
+                    g.setStroke(new BasicStroke(1));
+                    g.fillRoundRect((int) (c.x - R * 0.38), (int) (c.y - R * 0.1), (int) (R * 0.76), (int) (R * 0.56), 4, 4);
+                    g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 12));
+                    FontMetrics fm = g.getFontMetrics();
+                    g.setColor(new Color(60, 40, 20));
+                    String t = String.valueOf(n);
+                    g.drawString(t, c.x - fm.stringWidth(t) / 2, c.y + R + 16);
+                } else {
+                    g.setFont(new Font(Font.MONOSPACED, Font.BOLD, Math.max(14, (int) (R * 0.8))));
+                    FontMetrics fm = g.getFontMetrics();
+                    String t = String.valueOf(n);
+                    g.setColor(new Color(0, 0, 0, 90));
+                    g.drawString(t, c.x - fm.stringWidth(t) / 2 + 1, c.y + fm.getAscent() / 2 - 1);
+                    g.setColor(Color.WHITE);
+                    g.drawString(t, c.x - fm.stringWidth(t) / 2, c.y + fm.getAscent() / 2 - 2);
+                }
+                if (done) star(g, c.x + R * 0.7, c.y - R * 0.7, R * 0.38, true);
+            }
+        }
+    }
+
     public static void main(String[] args) {
         SwingUtilities.invokeLater(() -> {
             JFrame frame = new JFrame("Maze Escape | ES234317");
             frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            frame.add(new MazeApp(new GameState(DEMO, new BfsFinder())));
+
+            CardLayout cards = new CardLayout();
+            JPanel root = new JPanel(cards);
+            MazeApp app = new MazeApp(new GameState(DEMO, new BfsFinder()));
+            Home home = new Home(app);
+            root.add(home, "home");
+            root.add(app, "game");
+
+            home.setOnPlay(n -> {
+                app.startLevel(n);
+                cards.show(root, "game");
+                frame.pack();
+            });
+            app.setOnHome(() -> {
+                home.refresh();
+                cards.show(root, "home");
+                frame.pack();
+            });
+
+            frame.add(root);
+            cards.show(root, "home");   // mulai dari beranda
             frame.pack();
             frame.setLocationByPlatform(true);
             frame.setVisible(true);
