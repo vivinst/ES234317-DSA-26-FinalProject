@@ -6,7 +6,10 @@ import java.util.Random;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.Clip;
+import javax.sound.sampled.FloatControl;
 import javax.sound.sampled.LineEvent;
+import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 
 /** 8-bit / Minecraft-style sound effects synthesised in code, so no audio files are needed. */
 final class SoundFx {
@@ -48,6 +51,36 @@ final class SoundFx {
         bank.put("win", pcm(concat(melody, mix(chord, new double[0]), sparkle)));
         // New maze: magical whoosh then an "enchant" arpeggio.
         bank.put("level", pcm(concat(whoosh(320), bell(784, 80, .70), bell(1047, 80, .70), bell(1568, 240, .70))));
+
+        // ---- New sounds for the intro screen and the treasure chest ----
+
+        // Chest rattle: three wooden knocks while the chest shakes.
+        double[] rattle = new double[(int) (RATE * 0.62)];
+        for (int i = 0; i < 3; i++) {
+            mixAt(rattle, mix(thud(170, 70, 80, .55), tok(260, 90, .25)), (int) (RATE * 0.16 * i));
+        }
+        bank.put("rattle", pcm(rattle));
+        // Chest creak: rusty hinge while the lid lifts, ending with a soft latch click.
+        bank.put("creak", pcm(concat(creak(420, .8), noise(25, .5, .85))));
+        // Key: a glittery metal jingle followed by a warm chord.
+        double[] jingle = new double[(int) (RATE * 0.9)];
+        double[] keyNotes = {2093, 2637, 3136, 2637, 3520, 3136};
+        for (int i = 0; i < keyNotes.length; i++) {
+            mixAt(jingle, bell(keyNotes[i], 150, .45), (int) (RATE * 0.055 * i));
+        }
+        mixAt(jingle, mix(bell(1047, 600, .40), bell(1568, 600, .35)), (int) (RATE * 0.30));
+        bank.put("key", pcm(jingle));
+        // Intro: short heroic title jingle played when the game opens.
+        bank.put("intro", pcm(concat(
+                chip(392, 392, 110, .5, .35, 0, 0), chip(523, 523, 110, .5, .35, 0, 0),
+                chip(659, 659, 110, .5, .35, 0, 0), chip(784, 784, 110, .5, .35, 0, 0),
+                chip(659, 659, 90, .5, .35, 0, 0), chip(784, 784, 90, .5, .35, 0, 0),
+                mix(chip(1047, 1047, 420, .25, .35, 6, 8), mix(bell(523, 460, .30), bell(784, 460, .25))))));
+        // Start button: pickaxe tick, then three quick rising notes.
+        bank.put("start", pcm(concat(
+                mix(noise(30, .55, .85), chip(900, 450, 40, .5, .30, 0, 0)),
+                chip(659, 659, 70, .5, .35, 0, 0), chip(988, 988, 70, .5, .35, 0, 0),
+                mix(chip(1319, 1319, 220, .25, .35, 6, 8), bell(1319, 240, .30)))));
     }
 
     boolean toggle() { enabled = !enabled; return enabled; }
@@ -190,11 +223,32 @@ final class SoundFx {
         return s;
     }
 
+    /** Rusty hinge: a low saw tone that slides upward with a rough wobble, mixed with a little noise. */
+    private static double[] creak(int ms, double vol) {
+        int n = (int) (RATE * ms / 1000.0);
+        double[] s = new double[n];
+        double ph = 0, y = 0;
+        for (int i = 0; i < n; i++) {
+            double t = i / (double) n;
+            double f = 150 + 220 * t + 40 * Math.sin(2 * Math.PI * 23 * i / RATE);
+            ph += f / RATE;
+            ph -= Math.floor(ph);
+            y += 0.2 * ((RNG.nextDouble() * 2 - 1) - y);
+            s[i] = ((2 * ph - 1) * 0.35 + y * 0.35) * vol * Math.sin(Math.PI * t);
+        }
+        return s;
+    }
+
     private static double[] mix(double[] a, double[] b) {
         double[] out = new double[Math.max(a.length, b.length)];
         for (int i = 0; i < a.length; i++) out[i] += a[i];
         for (int i = 0; i < b.length; i++) out[i] += b[i];
         return out;
+    }
+
+    /** Adds 'src' into 'dst' starting at sample 'at' (anything past the end of dst is cut off). */
+    private static void mixAt(double[] dst, double[] src, int at) {
+        for (int i = 0; i < src.length && at + i < dst.length; i++) dst[at + i] += src[i];
     }
 
     private static double[] concat(double[]... parts) {
