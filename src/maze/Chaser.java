@@ -1,3 +1,12 @@
+/**
+ * ES234317-Algorithm and Data Structures
+ * Semester Ganjil, 2026/2027
+ * Group Capstone Project
+ * Group #8 (ARVIN)
+ * 1 - 5026251010 - Vivin Setyowati (vivinst)
+ * 2 - 5026251042 - Meyka Arin Naya Hanifah (meykaarin042)
+ */
+
 package maze;
 
 import java.awt.*;
@@ -12,7 +21,6 @@ import javax.swing.border.LineBorder;
 /** Monster pemburu: muncul di titik start, lalu mengejar pemain memakai BFS. */
 final class Chaser {
     private static final int TICK = 40;          // ms per frame
-    private static final int SPAWN_MS = 3000;    // jeda setelah langkah pertama
     private static final int FALL_FRAMES = 28;   // lama animasi mati
 
     private static final String[] SPRITE = {
@@ -41,7 +49,7 @@ final class Chaser {
     void reset(int level) {
         timer.stop();
         enabled = level > 0;
-        stepMs = Math.max(330, 700 - (level - 1) * 28);   // makin tinggi level, makin cepat
+        stepMs = Math.max(250, 500 - (level - 1) * 25);   // monster bergerak lebih cepat di level tinggi
         pos = null;
         started = dead = false;
         waited = frame = fall = 0;
@@ -54,7 +62,12 @@ final class Chaser {
     /** Panggil setelah pemain melangkah. True kalau pemain menabrak monster. */
     boolean playerMoved() {
         if (!enabled) return false;
-        if (!started) { started = true; timer.start(); }
+        if (!started) {
+            started = true;
+            pos = game.get().maze().start(); // monster langsung muncul setelah langkah pertama
+            waited = 0;
+            timer.start();
+        }
         return checkCatch();
     }
 
@@ -75,9 +88,7 @@ final class Chaser {
             timer.stop();
         } else {
             waited += TICK;
-            if (pos == null) {
-                if (waited >= SPAWN_MS) { pos = g.maze().start(); waited = 0; checkCatch(); }
-            } else if (waited >= stepMs) {
+            if (pos != null && waited >= stepMs) {
                 waited = 0;
                 List<Cell> route = new BfsFinder().path(g.maze(), pos, g.player());
                 if (route.size() > 1) pos = route.get(1);
@@ -90,8 +101,6 @@ final class Chaser {
     void draw(Graphics2D g, int ox, int oy, int T) {
         if (!enabled || !started) return;
         Maze m = game.get().maze();
-        // Selama jeda kemunculan, monster dan hitung mundurnya tidak ditampilkan.
-        // Setelah 3 detik, monster langsung muncul di titik awal maze.
         if (pos == null) return;
         double u = T / 12.0;
         // Saat menangkap, monster bergeser ke samping supaya korbannya terlihat.
