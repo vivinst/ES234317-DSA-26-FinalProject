@@ -22,6 +22,7 @@ import javax.swing.border.LineBorder;
 final class Chaser {
     private static final int TICK = 40;          // ms per frame
     private static final int FALL_FRAMES = 28;   // lama animasi mati
+    private static final int SPAWN_AFTER_MOVES = 3; // monster muncul setelah 3 langkah pemain
 
     private static final String[] SPRITE = {
         "H......H", "HH....HH", ".PPPPPP.", "PPPPPPPP", "PRRPPRRP", "PPPPPPPP",
@@ -36,7 +37,7 @@ final class Chaser {
 
     private Cell pos;                // null = belum muncul
     private boolean enabled, started, dead;
-    private int stepMs, waited, frame, fall;
+    private int stepMs, waited, frame, fall, playerSteps;
 
     Chaser(Supplier<GameState> game, Runnable repaint, Runnable onCatch, Runnable onDead) {
         this.game = game;
@@ -49,10 +50,10 @@ final class Chaser {
     void reset(int level) {
         timer.stop();
         enabled = level > 0;
-        stepMs = Math.max(250, 500 - (level - 1) * 25);   // monster bergerak lebih cepat di level tinggi
+        stepMs = Math.max(400, 700 - (level - 1) * 40);   // kecepatan sedang, meningkat tiap level
         pos = null;
         started = dead = false;
-        waited = frame = fall = 0;
+        waited = frame = fall = playerSteps = 0;
     }
 
     void stop() { timer.stop(); }
@@ -62,11 +63,16 @@ final class Chaser {
     /** Panggil setelah pemain melangkah. True kalau pemain menabrak monster. */
     boolean playerMoved() {
         if (!enabled) return false;
+
+        // Beri pemain kesempatan 3 langkah sebelum monster muncul.
         if (!started) {
-            started = true;
-            pos = game.get().maze().start(); // monster langsung muncul setelah langkah pertama
-            waited = 0;
-            timer.start();
+            playerSteps++;
+            if (playerSteps >= SPAWN_AFTER_MOVES) {
+                started = true;
+                pos = game.get().maze().start();
+                waited = 0;
+                timer.start();
+            }
         }
         return checkCatch();
     }
@@ -161,3 +167,6 @@ final class Chaser {
         }
     }
 }
+
+
+
