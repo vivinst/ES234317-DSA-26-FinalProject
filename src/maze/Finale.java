@@ -16,7 +16,8 @@ import javax.swing.border.LineBorder;
 
 /**
  * The ending. After the treasure of the last level is opened, the hero walks to the locked house,
- * the golden key flies to the padlock, the padlock opens, the door swings open and the hero goes home.
+ * the golden key flies to the padlock, the padlock opens, the door swings open, the family runs out
+ * cheering, flowers bloom around the house and the hero goes home.
  */
 final class Finale extends JPanel {
     private static final String[] KEY = {
@@ -41,12 +42,78 @@ final class Finale extends JPanel {
     private static final Color DIRT = new Color(134, 96, 67);
     private static final Color WOOD_DARK = new Color(122, 84, 40);
 
+    // ---- The family: Dad, Mom, sister, brother ----
+    private static final String[] DAD_DOWN = {
+        "HHHHHHHH",
+        "HHHHHHHH",
+        "HSSSSSSH",
+        "SBWSSWBS",
+        "SSSMMSSS",
+        "SCCCCCCS",
+        "SCCCCCCS",
+        "SCCCCCCS",
+        ".PPPPPP.",
+        ".PP..PP.",
+        ".PP..PP.",
+        ".GG..GG."
+    };
+    private static final String[] MOM_DOWN = {
+        "HHHHHHHH",
+        "HHHHHHHH",
+        "HSSSSSSH",
+        "HBWSSWBH",
+        "HSSMMSSH",
+        "SCCCCCCS",
+        "SCCCCCCS",
+        "SCCCCCCS",
+        ".PPPPPP.",
+        ".PP..PP.",
+        ".PP..PP.",
+        ".GG..GG."
+    };
+    // Arms up (cheering): the hands are next to the head.
+    private static final String[] FAM_UP = {
+        "HHHHHHHH",
+        "HHHHHHHH",
+        "HSSSSSSH",
+        "SBWSSWBS",
+        "SSSMMSSS",
+        ".CCCCCC.",
+        ".CCCCCC.",
+        ".CCCCCC.",
+        ".PPPPPP.",
+        ".PP..PP.",
+        ".PP..PP.",
+        ".GG..GG."
+    };
+    private static final String[][] FAM_DOWN = {DAD_DOWN, MOM_DOWN, DAD_DOWN, MOM_DOWN};
+    private static final double[] FAM_SCALE = {0.95, 0.90, 0.65, 0.58};   // relative to the hero
+    private static final List<Map<Character, Color>> FAM_PALS = List.of(
+        Map.of('H', new Color(60, 40, 25), 'S', new Color(214, 160, 125), 'W', Color.WHITE,
+               'B', new Color(40, 40, 40), 'M', new Color(150, 70, 60), 'C', new Color(60, 110, 200),
+               'P', new Color(70, 70, 90), 'G', new Color(60, 50, 40)),
+        Map.of('H', new Color(150, 70, 40), 'S', new Color(222, 170, 135), 'W', Color.WHITE,
+               'B', new Color(40, 100, 60), 'M', new Color(190, 70, 80), 'C', new Color(235, 110, 155),
+               'P', new Color(130, 85, 160), 'G', new Color(90, 60, 50)),
+        Map.of('H', new Color(235, 185, 60), 'S', new Color(214, 160, 125), 'W', Color.WHITE,
+               'B', new Color(60, 60, 200), 'M', new Color(160, 70, 60), 'C', new Color(90, 180, 90),
+               'P', new Color(60, 90, 170), 'G', new Color(80, 60, 40)),
+        Map.of('H', new Color(40, 28, 28), 'S', new Color(222, 170, 135), 'W', Color.WHITE,
+               'B', new Color(60, 40, 30), 'M', new Color(200, 70, 80), 'C', new Color(250, 200, 60),
+               'P', new Color(215, 105, 145), 'G', new Color(110, 70, 50)));
+
+    private static final String[] HEART = {".R.R.", "RRRRR", "RRRRR", ".RRR.", "..R.."};
+    private static final Map<Character, Color> HEART_PAL = Map.of('R', new Color(235, 60, 95));
+
     // Timeline (one frame = 40 ms).
     private static final int WALK_END = 40;       // hero walks up to the house
     private static final int KEY_START = 40;      // golden key flies to the padlock
     private static final int KEY_END = 85;
     private static final int LOCK_OPEN_END = 100; // padlock springs open
     private static final int DOOR_END = 135;      // door swings open
+    private static final int FAM_START = 108;     // the family starts coming out of the door
+    private static final int FAM_STAGGER = 7;     // frames between family members
+    private static final int FAM_WALK = 24;       // frames each member needs to reach its spot
     private static final int ENTER_START = 140;   // hero walks into the house
     private static final int ENTER_END = 195;
     private static final int FANFARE_AT = 150;
@@ -112,6 +179,7 @@ final class Finale extends JPanel {
         if (f == KEY_START) app.playSound("key");
         if (f == KEY_END) app.playSound("click");
         if (f == LOCK_OPEN_END) app.playSound("creak");
+        if (f == FAM_START + 2 * FAM_STAGGER + FAM_WALK) app.playSound("win");   // the family arrives and cheers
         if (f == FANFARE_AT && !fanfarePlayed) { fanfarePlayed = true; app.playSound("finale"); }
         if (f >= FANFARE_AT && f < FANFARE_AT + 130) {
             for (int i = 0; i < 3; i++) {
@@ -212,9 +280,10 @@ final class Finale extends JPanel {
         double doorCx = hx + 5 * hu, doorCy = hy + 6.5 * hu;
         double lockOpen = ease((f - KEY_END) / (double) (LOCK_OPEN_END - KEY_END));
         double doorOpen = ease((f - LOCK_OPEN_END) / (double) (DOOR_END - LOCK_OPEN_END));
+        double bloom = ease((f - LOCK_OPEN_END) / 50.0);          // flowers grow after the padlock opens
         g.setColor(new Color(0, 0, 0, 50));
         g.fill(new Ellipse2D.Double(hx - hu, groundY + hu * 0.1, 12 * hu, hu * 1.4));
-        HouseArt.draw(g, hx, hy, hu, f < LOCK_OPEN_END, lockOpen, doorOpen);
+        HouseArt.draw(g, hx, hy, hu, f < LOCK_OPEN_END, lockOpen, doorOpen, bloom);
 
         // Padlock falling off after it opened.
         if (f >= LOCK_OPEN_END && f < LOCK_OPEN_END + 26) {
@@ -226,9 +295,58 @@ final class Finale extends JPanel {
             lg.dispose();
         }
 
+        // Flowers all over the grass (a gap is left where the house garden already grows).
+        if (bloom > 0) {
+            double fu = hu * 0.5;
+            int count = 34;
+            for (int i = 0; i < count; i++) {
+                double bx = 10 + i * (w - 20) / (double) (count - 1) + ((i * 7) % 5 - 2) * 4;
+                if (bx > hx - 0.5 * hu && bx < hx + 10.5 * hu) continue;
+                double by = groundY + 7 + (i % 3) * 6;
+                HouseArt.flower(g, bx, by, fu, (1.1 + 0.35 * (i % 4)) * bloom, HouseArt.PETALS[(i * 5) % HouseArt.PETALS.length]);
+            }
+        }
+
         // Hero.
         Heroes.Hero hero = Heroes.current;
         double su = hu * 0.30;
+
+        // The family comes out of the door, walks in front of the house and cheers.
+        if (f >= FAM_START) {
+            double feet = groundY + su * 0.6;
+            double cursor = doorCx + 1.3 * hu;
+            for (int i = 0; i < FAM_SCALE.length; i++) {
+                double u = su * FAM_SCALE[i];
+                double finalX = cursor;
+                cursor += 8 * u + hu * 0.1;
+                double t = (f - FAM_START - i * FAM_STAGGER) / (double) FAM_WALK;
+                if (t <= 0) continue;
+                boolean arrived = t >= 1;
+                double x = lerp(doorCx - 4 * u, finalX, ease(t));
+                double hop = arrived ? Math.abs(Math.sin(f * 0.35 + i * 1.3)) * u * 2.5
+                        : Math.abs(Math.sin(f * 0.55)) * u * 0.7;
+                boolean armsUp = arrived && ((f / 4 + i) % 2 == 0);
+                float a = (float) Math.min(1, t * 3);
+
+                Graphics2D fg = (Graphics2D) g.create();
+                fg.setComposite(AlphaComposite.SrcOver.derive(a));
+                fg.setColor(new Color(0, 0, 0, 60));
+                fg.fill(new Ellipse2D.Double(x - u, feet - u, 10 * u, 1.8 * u));
+                sprite(fg, armsUp ? FAM_UP : FAM_DOWN[i], FAM_PALS.get(i), x, feet - 12 * u - hop, u);
+                fg.dispose();
+
+                if (arrived) {   // hearts floating up
+                    double ph = ((f + i * 17) % 50) / 50.0;
+                    double hxp = x + 4 * u + Math.sin(ph * 6 + i) * u * 1.5;
+                    double hyp = feet - 12 * u - hop - ph * hu * 2.2 - u;
+                    Graphics2D hg = (Graphics2D) g.create();
+                    hg.setComposite(AlphaComposite.SrcOver.derive((float) Math.max(0, 1 - ph)));
+                    sprite(hg, HEART, HEART_PAL, hxp, hyp, hu * 0.11);
+                    hg.dispose();
+                }
+            }
+        }
+
         double standX = w * 0.36 - 4 * su;
         double heroX;
         if (f < WALK_END) heroX = lerp(w * 0.08, standX, ease(f / (double) WALK_END));
@@ -281,6 +399,22 @@ final class Finale extends JPanel {
             }
         }
 
+        // Butterflies around the flower garden.
+        if (bloom > 0.5) {
+            Color[] wing = {new Color(255, 170, 40), new Color(250, 120, 200), new Color(120, 190, 255), new Color(255, 240, 90)};
+            double t = f * 0.25;
+            for (int i = 0; i < 5; i++) {
+                double bx = hx + hu * (-1.5 + 3.1 * i) + Math.cos(t + i * 2.1) * hu * 1.2;
+                double by = groundY - hu * (1.2 + 0.7 * (i % 3)) + Math.sin(t * 1.3 + i) * hu * 0.6;
+                double ww = ((f + i) % 2 == 0) ? 5 : 2.5;
+                g.setColor(wing[i % wing.length]);
+                g.fill(new Ellipse2D.Double(bx - ww - 1, by - 3, ww, 6));
+                g.fill(new Ellipse2D.Double(bx + 1, by - 3, ww, 6));
+                g.setColor(new Color(40, 30, 20));
+                g.fillRect((int) bx - 1, (int) by - 3, 2, 7);
+            }
+        }
+
         // Confetti.
         for (double[] c : confetti) {
             Graphics2D cg = (Graphics2D) g.create();
@@ -296,8 +430,9 @@ final class Finale extends JPanel {
         String cap = null;
         if (f < KEY_START) cap = "The house is locked...";
         else if (f < LOCK_OPEN_END) cap = "..." + hero.name() + " found the golden key!";
-        else if (f < ENTER_START) cap = "Click! The door opens...";
-        else if (f < DONE) cap = "Home at last!";
+        else if (f < FAM_START + 10) cap = "Click! The door opens...";
+        else if (f < ENTER_START) cap = "Mom, Dad and the kids cheer!";
+        else if (f < DONE) cap = "Welcome home, " + hero.name() + "!";
         if (cap != null) shadowText(g, cap, w / 2, (int) (h * 0.14), Color.WHITE);
 
         // Final screen.

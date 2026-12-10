@@ -252,6 +252,27 @@ public final class MazeApp extends JPanel {
     private final JLabel message = new JLabel(" ", SwingConstants.CENTER);
     private final SoundFx sound = new SoundFx();
     private final Random random = new Random();
+    private final Chaser chaser = new Chaser(() -> game, board::repaint, this::caught, this::gameOver);
+
+    private void caught() {
+        clearHint();
+        sound.play("gameover");
+        draw(heroName() + " tertangkap monster!");
+    }
+
+    private void gameOver() {
+        board.over.setVisible(true);
+        board.revalidate();
+        board.repaint();
+    }
+
+    private void retry() {
+        game.reset();
+        resetRun();
+        clearHint();
+        sound.play("click");
+        draw("Ulangi! Jangan sampai tertangkap.");
+    }
 
     private List<Cell> hint = null;             // jalur terpendek (disorot), null = hint tidak aktif
     private Set<Cell> hintAll = null;           // semua sel yang bisa dijangkau dari posisi pemain
@@ -265,6 +286,9 @@ public final class MazeApp extends JPanel {
     private List<Cell> bestPath = List.of();              // jalur terpendek (BFS) setelah menang
     private boolean showCompare;
     private int stars;
+
+    /** Bintang terbaik yang pernah didapat tiap level (indeks 1..TOTAL_LEVELS, 0 = belum selesai). */
+    private final int[] bestStars = new int[TOTAL_LEVELS + 1];
 
     private boolean showPopup;               // pop-up bintang di tengah papan
 
@@ -385,6 +409,9 @@ public final class MazeApp extends JPanel {
     int unlocked() { return unlocked; }
     void startLevel(int n) { loadLevel(Math.max(1, Math.min(n, unlocked))); }
 
+    /** Bintang terbaik level n (0 = belum pernah diselesaikan, maksimal 5). Dipakai peta level. */
+    int starsOf(int n) { return (n >= 1 && n <= TOTAL_LEVELS) ? bestStars[n] : 0; }
+
     /** True setelah level terakhir selesai: di peta, rumah tidak lagi terkunci. */
     boolean completed() { return completed; }
 
@@ -473,7 +500,7 @@ public final class MazeApp extends JPanel {
     private void direction(JPanel bar, Glyph glyph, String tip, String key, String altKey, int dr, int dc) {
         Action action = new AbstractAction(tip) {
             public void actionPerformed(ActionEvent event) {
-                if (burning) return;
+                if (burning || chaser.dead()) return;
                 if (game.won()) { draw(resultText()); return; }
                 boolean moved = game.move(dr, dc);
                 if (moved) {
@@ -481,6 +508,7 @@ public final class MazeApp extends JPanel {
                     trail.add(game.player());
                 }
                 if (moved && hazards.contains(game.player())) { burn(); return; }
+                if (moved && !game.won() && chaser.playerMoved()) return;
                 if (game.won()) {
                     finishLevel();
                 } else if (moved) {
@@ -502,7 +530,7 @@ public final class MazeApp extends JPanel {
 
     // ---- hint: semua jalur yang bisa dilewati (terpendek disorot), tampil beberapa detik ----
     private void showHint() {
-        if (burning) return;
+        if (burning || chaser.dead()) return;
         if (game.won()) { draw("Already at the treasure."); return; }
         try {
             if (computeHint()) {
@@ -569,6 +597,8 @@ public final class MazeApp extends JPanel {
 
     // ---- run tracking, bintang, perbandingan ----
     private void resetRun() {
+        chaser.reset(level);
+        board.over.setVisible(false);
         trail.clear();
         trail.add(game.player());
         showCompare = false;
@@ -579,6 +609,10 @@ public final class MazeApp extends JPanel {
     private void finishLevel() {
         bestPath = new BfsFinder().path(game.maze(), game.maze().start(), game.maze().exit());
         stars = calcStars(game.moves(), bestPath.size() - 1);
+
+        // Simpan bintang terbaik level ini; peta level menampilkannya sesuai jumlah bintang.
+        int lv = level + 1;
+        if (lv >= 1 && lv <= TOTAL_LEVELS && stars > bestStars[lv]) bestStars[lv] = stars;
 
         // Level ini selesai -> buka level berikutnya (kalau ini level tertinggi yang terbuka).
         boolean newlyUnlocked = false;
@@ -689,6 +723,7 @@ public final class MazeApp extends JPanel {
     private boolean isTnt(Cell c) { return tntCells.contains(c); }
 
     private void burn() {
+        chaser.stop();
         burning = true;
         burns++;
         clearHint();
@@ -786,11 +821,12 @@ public final class MazeApp extends JPanel {
         private int T = 48;   // current tile size in pixels, recomputed on every paint
 
         final Popup popup = new Popup();
-
+        final Chaser.GameOverPanel over = new Chaser.GameOverPanel(() -> retry(), () -> leaveToHome());
         Board() {
             setOpaque(false);
             setLayout(new GridBagLayout());
             add(popup);   // di tengah papan, disembunyikan sampai peti selesai terbuka
+            add(over);
         }
 
         /** Largest tile (16..64 px) that lets the whole maze fit into w x h. */
@@ -896,6 +932,9 @@ public final class MazeApp extends JPanel {
 
             // Menang: peti berada di depan pemain (pemain tampak berdiri di belakangnya) dan terbuka di tempat.
             if (game.won()) drawChest(g, chestX, chestY, chestFrame < 0 ? CHEST_OPEN_END : chestFrame);
+
+            // Gambar monster pemburu di atas elemen maze agar selalu terlihat.
+            chaser.draw(g, ox, oy, T);
 
             g.dispose();
         }
@@ -1681,6 +1720,25 @@ public final class MazeApp extends JPanel {
                 return p;
             }
 
+            /**
+             * Deretan 5 bintang (emas = didapat, abu-abu = belum) yang melengkung mengikuti
+             * lingkaran level, tanpa bayangan. (cx, cy) = pusat lingkaran, ring = jarak bintang dari pusat.
+             */
+            private void drawStars(Graphics2D g, double cx, double cy, int R, int count, double ring) {
+                double r = R * 0.27;                    // jari-jari satu bintang
+                double step = 2.15 * r / ring;          // jarak antar bintang (radian)
+                g.setStroke(new BasicStroke(1.2f));
+                for (int i = 0; i < 5; i++) {
+                    double a = -Math.PI / 2 + (i - 2) * step;   // -90 derajat = tepat di atas
+                    double sx = cx + ring * Math.cos(a), sy = cy + ring * Math.sin(a);
+                    Graphics2D sg = (Graphics2D) g.create();
+                    sg.rotate(a + Math.PI / 2, sx, sy);         // bintang ikut miring mengikuti lengkungan
+                    star(sg, sx, sy, r, i < count);
+                    sg.dispose();
+                }
+                g.setStroke(new BasicStroke(1));
+            }
+
             @Override protected void paintComponent(Graphics g0) {
                 Graphics2D g = (Graphics2D) g0.create();
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -1788,6 +1846,7 @@ public final class MazeApp extends JPanel {
                 Point c = center(n);
                 boolean locked = n > unlocked, done = n < unlocked, current = n == unlocked;
                 boolean isHouse = n == TOTAL_LEVELS;
+                int earned = app.starsOf(n);   // bintang terbaik yang pernah didapat di level ini
 
                 if (hover == n && !locked) {
                     g.setColor(new Color(255, 255, 255, 170));
@@ -1802,9 +1861,10 @@ public final class MazeApp extends JPanel {
                 if (isHouse) {
                     double hu = R * 2.2 / 10;
                     double hx = c.x - 5 * hu, hy = c.y - 4 * hu;
-                    // Rumah terkunci (gembok) sampai level terakhir selesai; lalu pintunya terbuka.
+                    // Rumah terkunci (gembok) sampai level terakhir selesai; lalu pintunya terbuka
+                    // dan bunga bermekaran di sekelilingnya.
                     boolean opened = app.completed();
-                    HouseArt.draw(g, hx, hy, hu, !opened, 0, opened ? 1 : 0);
+                    HouseArt.draw(g, hx, hy, hu, !opened, 0, opened ? 1 : 0, opened ? 1 : 0);
                     if (locked) {
                         g.setColor(new Color(128, 128, 128, 130));
                         g.fillRect((int) hx, (int) hy, (int) (10 * hu), (int) (8 * hu));
@@ -1814,6 +1874,8 @@ public final class MazeApp extends JPanel {
                     g.setColor(new Color(255, 255, 255));
                     String t = String.valueOf(n);
                     g.drawString(t, c.x - fm.stringWidth(t) / 2, (int) (hy + 8 * hu) + 16);
+                    // Bintang melengkung di atas rumah.
+                    if (earned > 0) drawStars(g, c.x, c.y, R, earned, R * 1.6);
                     return;
                 }
 
@@ -1852,7 +1914,8 @@ public final class MazeApp extends JPanel {
                     g.setColor(Color.WHITE);
                     g.drawString(t, c.x - fm.stringWidth(t) / 2, c.y + fm.getAscent() / 2 - 2);
                 }
-                if (done) star(g, c.x + R * 0.7, c.y - R * 0.7, R * 0.38, true);
+                // Bintang melengkung mengikuti bulatan batu (1 sampai 5, sesuai hasil terbaik di maze).
+                if (earned > 0) drawStars(g, c.x, c.y, R, earned, R * 1.27);
             }
         }
     }
