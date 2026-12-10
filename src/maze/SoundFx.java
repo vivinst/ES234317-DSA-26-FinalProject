@@ -85,6 +85,18 @@ final class SoundFx {
                 chip(659, 659, 70, .5, .35, 0, 0), chip(988, 988, 70, .5, .35, 0, 0),
                 mix(chip(1319, 1319, 220, .25, .35, 6, 8), bell(1319, 240, .30)))));
 
+        // Finale: big triumphant fanfare when the golden key opens the door of the house.
+        double[] run = concat(
+                chip(523, 523, 100, .5, .40, 0, 0), chip(659, 659, 100, .5, .40, 0, 0),
+                chip(784, 784, 100, .5, .40, 0, 0), chip(1047, 1047, 100, .5, .40, 0, 0),
+                chip(784, 784, 80, .5, .40, 0, 0), chip(1047, 1047, 80, .5, .40, 0, 0),
+                chip(1319, 1319, 140, .5, .40, 0, 0), chip(1568, 1568, 260, .5, .40, 0, 0));
+        double[] bigChord = mix(chip(2093, 2093, 1100, .25, .30, 6, 10),
+                mix(bell(1047, 1200, .45), mix(bell(784, 1200, .40), mix(bell(523, 1200, .40), bell(1319, 1200, .35)))));
+        double[] twinkle = concat(bell(2093, 80, .35), bell(2637, 80, .35), bell(3136, 80, .35),
+                bell(3520, 80, .35), bell(4186, 300, .30));
+        bank.put("finale", pcm(concat(run, mix(bigChord, new double[0]), twinkle)));
+
         // Background music starts by itself shortly after the game opens (after the intro jingle)
         // and loops until the window is closed.
         startMusic(1800);
@@ -103,7 +115,7 @@ final class SoundFx {
         // The song follows the game by itself: entering a level -> energetic song,
         // pressing START on the intro (opens the level map) -> calm song.
         if (name.equals("level")) setMusic("game");
-        else if (name.equals("start")) setMusic("menu");
+        else if (name.equals("start") || name.equals("finale")) setMusic("menu");
         if (!enabled) return;
         if (name.equals("step")) name = "step" + RNG.nextInt(5);
         byte[] data = bank.get(name);
